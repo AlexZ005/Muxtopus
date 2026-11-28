@@ -6031,14 +6031,18 @@ hosts_pass() {
       ${HOST_HOME:+--far-root "$(far_abs "$MUX_HANDOVERS")"} >> "$d/sync.log" 2>&1 || log "host $h: the handover sync failed (rc $?): $(tail -1 "$d/sync.log")"
     # Keep the log to its last thousand lines.
     [ "$(grep -c '' "$d/sync.log" 2>/dev/null)" -gt 2000 ] && { tail -1000 "$d/sync.log" > "$d/sync.log.tmp"; mv "$d/sync.log.tmp" "$d/sync.log"; }
-    # The panes of its lanes, into this tree.
+    # The panes of its lanes, into this tree. The far rows are read by awk's
+    # columns, not read's: a tab is whitespace to IFS, so a lane with no
+    # parent (an empty second column) had its window id read as the parent
+    # and its pane as the window -- found on the first Mac lane, which was
+    # handed over without one.
     if [ -f "$d/tree.tsv" ] && [ -f "$TREE" ]; then
-      while IFS=$'\t' read -r slug _ wid pane _; do
+      while IFS=$'\t' read -r slug wid pane; do
         [ -n "$slug" ] || continue
         awk -F'\t' -v s="$slug" -v h="$h:" '$1 == s && index($3, h) == 1 {f = 1} END {exit !f}' "$TREE" || continue
         awk -F'\t' -v OFS='\t' -v s="$slug" -v w="$h:$wid" -v p="$h:$pane" \
           '$1 == s { $3 = w; $4 = p } { print }' "$TREE" > "$TREE.tmp" && mv "$TREE.tmp" "$TREE"
-      done < "$d/tree.tsv"
+      done < <(awk -F'\t' -v OFS='\t' '$1 != "" {print $1, $3, $4}' "$d/tree.tsv")
     fi
     # The entries handed there in the last day: the far copy's status, when
     # it is a failure, is this entry's.
