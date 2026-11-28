@@ -147,6 +147,11 @@ pass
 check "no host: and MUXTOPUS_LANE_HOST=pc: handed to pc" [ -f "$PSC/pcl-3.md" ]
 check "..and host: pc written here" [ "$(field "$SC/pcl-3.md" host)" = pc ]
 check "pcl-2 went too, now there is room" [ -f "$PSC/pcl-2.md" ]
+# A far tree row with NO parent: the empty column must not shift the window
+# and pane into the wrong fields here (read's IFS once merged the two tabs).
+printf 'pcl-2\t\t%s\t%s\t%s\tpcl-2.md\n' "$FARWID" "$FARPANE" "$(date +%s)" >> "$PST/tree.tsv"
+pass
+check "a parentless far lane: its window and pane land in their own columns" grep -qP "^pcl-2\t[^\t]*\tpc:$FARWID\tpc:$FARPANE\t" "$ST/tree.tsv"
 entry loc-1 loc-1 "host: local"
 pass
 check "host: local stays here, whatever the knob" [ ! -f "$PSC/loc-1.md" ]

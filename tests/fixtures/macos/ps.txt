@@ -1,0 +1,6 @@
+    1     0     1 06:46:48 /sbin/launchd
+  412     1   412 02-03:04:05 /System/Library/CoreServices/Google Chrome Helper --type=renderer
+ 9001     1  9001    10:00 tmux new-session -d -s claude
+ 9002  9001  9002    09:59 -zsh
+ 9003  9002  9003    09:30 claude --model opus --effort high
+ 9100  9003  9100       42 node /Users/lanes/code/app/node_modules/.bin/vite --port 5380

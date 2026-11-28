@@ -435,6 +435,7 @@ embedded_python() {
   local arch os url name want got tmp
   case "$(uname -s)" in
     Linux) os="unknown-linux-gnu" ;;
+    Darwin) os="apple-darwin" ;;     # a Mac lanes host (docs/mac-host.md): arm64 and x86_64 builds exist
     *) warn "no standalone build for $(uname -s) -- install python3 >= 3.10 yourself"; return 1 ;;
   esac
   case "$(uname -m)" in

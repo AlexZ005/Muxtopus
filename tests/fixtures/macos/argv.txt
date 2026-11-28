@@ -1,0 +1,2 @@
+9003	claude	--model	opus	--effort	high	--permission-mode	bypassPermissions
+9100	node	/Users/lanes/code/app/node_modules/.bin/vite	--port	5380

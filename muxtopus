@@ -180,6 +180,8 @@ if [ "$LIST" = 1 ]; then
     wd="off"
     if systemctl --user is-active --quiet "$MUX_UNIT" 2>/dev/null; then
       wd="running"; [ -f "$MUX_STATE/enabled" ] || wd="running (disarmed)"
+    elif [ "${MUX_OS:-Linux}" = Darwin ] && launchctl print "$(mux_launchd_domain)/$(mux_launchd_label)" 2>/dev/null | grep -q 'pid = '; then
+      wd="running (launchd)"; [ -f "$MUX_STATE/enabled" ] || wd="running (launchd, disarmed)"
     elif kill -0 "$(cat "$(mux_run_dir)/muxtopus-wd$MUX_SUFFIX.pid" 2>/dev/null)" 2>/dev/null; then
       wd="running (no systemd)"
     fi
@@ -262,6 +264,24 @@ watchdog_up() {
     fi
     systemctl --user is-active --quiet "$MUX_UNIT" 2>/dev/null || \
       systemctl --user start "$MUX_UNIT" >/dev/null 2>&1
+    return 0
+  fi
+
+  # A MAC: the launchd agent (claude-watchdog.sh --install writes it), the
+  # same way as the unit above -- installed once, disarmed until a login.
+  if [ "${MUX_OS:-Linux}" = Darwin ] && command -v launchctl >/dev/null 2>&1; then
+    if [ ! -f "$(mux_launchd_plist)" ]; then
+      echo "muxtopus: installing the watchdog for '$MUX_LABEL' (launchd)..." >&2
+      if [ -n "$MUX_PROFILE" ]; then "$wd" --profile "$MUX_PROFILE" --install >/dev/null
+      else "$wd" --install >/dev/null; fi
+      [ -f "$MUX_CONFIG_DIR/.credentials.json" ] || {
+        if [ -n "$MUX_PROFILE" ]; then "$wd" --profile "$MUX_PROFILE" --off >/dev/null
+        else "$wd" --off >/dev/null; fi
+        echo "muxtopus: watchdog installed but DISARMED until '$MUX_LABEL' logs in." >&2
+      }
+    fi
+    launchctl print "$(mux_launchd_domain)/$(mux_launchd_label)" 2>/dev/null | grep -q 'pid = ' || \
+      launchctl kickstart "$(mux_launchd_domain)/$(mux_launchd_label)" >/dev/null 2>&1
     return 0
   fi
 

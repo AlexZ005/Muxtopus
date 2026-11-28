@@ -133,6 +133,22 @@ exec bash -c "$cmd"
        and (here / "STATUS-d.md").exists(), "a lost manifest: only copies, nothing removed")
     ok(muxhosts.sync("nope", str(here), man) == 2, "an unknown host: rc 2")
 
+    # A FAR ROOT OF ITS OWN (a Mac: /Users/<name>, not this /home/<name>).
+    # The fake ssh rewrites HERE to THERE, so a far root elsewhere is named
+    # by a path the rewrite does not touch.
+    mac = T / "mac-handovers"
+    mac.mkdir()
+    man2 = str(T / "state" / "manifest-mac.json")
+    (here / "STATUS-m.md").write_text("m1")
+    ok(muxhosts.sync("pc", str(here), man2, far_root=str(mac)) == 0, "far root: rc 0")
+    ok((mac / "STATUS-m.md").read_text() == "m1", "..a file here reaches the far root, not the same path there")
+    (mac / "STATUS-n.md").write_text("n1")
+    (here / "STATUS-m.md").unlink()
+    muxhosts.sync("pc", str(here), man2, far_root=str(mac))
+    ok((here / "STATUS-n.md").read_text() == "n1", "..a lane's file there arrives here")
+    ok(not (mac / "STATUS-m.md").exists(), "..a removal here is a removal in the far root")
+    ok(muxhosts.main(["sync", "pc", str(here), man2, "--far-root", str(mac), "--dry-run"]) == 0, "..and the CLI takes --far-root")
+
     # THE TOKEN FILE: two hosts' ledgers, by day, host and lane.
     import muxstats
     cols = muxstats.LEDGER_COLS

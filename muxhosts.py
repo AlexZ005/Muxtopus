@@ -4,7 +4,7 @@ thing that keeps a folder the same on both: the handover sync.
 
     python3 muxhosts.py names                         the hosts the file defines
     python3 muxhosts.py get <host> <key> [default]    one key
-    python3 muxhosts.py sync <host> <dir> <manifest> [--dry-run]
+    python3 muxhosts.py sync <host> <dir> <manifest> [--far-root <dir>] [--dry-run]
 
 THE FILE is lib/hosts.sh's: ~/.config/muxtopus/hosts.conf (MUXTOPUS_HOSTS
 moves it), one [section] per host, `key = value`, `#` comments. The two
@@ -29,6 +29,10 @@ file one side removed and the other edited is kept. NOTHING IS EVER DELETED
 WITHOUT A MANIFEST: the first sync of a pair only copies (newer wins), so a
 lost or new manifest can resurrect a moved file but never lose one. Copies
 are rsync -a, which keeps mtimes, so the next pass sees both sides equal.
+
+--far-root names the folder on the far side when it is not <dir>: a Mac's
+HOME is /Users/<name> where this machine's is /home/<name> (the watchdog's
+host_probe finds that out and passes it). Without it both sides are <dir>.
 """
 from __future__ import annotations
 
@@ -173,14 +177,15 @@ def _rsync(ssh: list[str], files: list[str], src: str, dst: str) -> bool:
     return True
 
 
-def sync(host: str, root: str, manifest: str, dry: bool = False) -> int:
+def sync(host: str, root: str, manifest: str, dry: bool = False, far_root: str | None = None) -> int:
     ssh = ssh_argv(host)
     if not ssh:
         print(f"muxhosts: no host {host!r} in {hosts_file()}", file=sys.stderr)
         return 2
     rootp = pathlib.Path(root)
     rootp.mkdir(parents=True, exist_ok=True)
-    rem = remote_state(ssh, root)
+    far = (far_root or root).rstrip("/")
+    rem = remote_state(ssh, far)
     if rem is None:
         print(f"muxhosts: {host} did not answer", file=sys.stderr)
         return 1
@@ -196,20 +201,20 @@ def sync(host: str, root: str, manifest: str, dry: bool = False) -> int:
     if dry:
         return 0
     target = ssh[-1]
-    ok = _rsync(ssh, push, root.rstrip("/") + "/", f"{target}:{root.rstrip('/')}/")
-    ok = _rsync(ssh, pull, f"{target}:{root.rstrip('/')}/", root.rstrip("/") + "/") and ok
+    ok = _rsync(ssh, push, root.rstrip("/") + "/", f"{target}:{far}/")
+    ok = _rsync(ssh, pull, f"{target}:{far}/", root.rstrip("/") + "/") and ok
     for rel in del_l:
         try:
             (rootp / rel).unlink()
         except OSError:
             pass
     if del_r:
-        cmd = "cd %s && rm -f -- %s" % (shlex.quote(root), " ".join(shlex.quote(r) for r in del_r))
+        cmd = "cd %s && rm -f -- %s" % (shlex.quote(far), " ".join(shlex.quote(r) for r in del_r))
         subprocess.run(ssh + [cmd], capture_output=True, timeout=60)
     # The manifest is what BOTH sides hold now: read again rather than
     # computed, so a copy that failed is not recorded as done.
     if ok:
-        loc2, rem2 = local_state(rootp), remote_state(ssh, root)
+        loc2, rem2 = local_state(rootp), remote_state(ssh, far)
         if rem2 is not None:
             same = {k: v for k, v in loc2.items() if rem2.get(k) == v}
             tmp = pathlib.Path(manifest + ".tmp")
@@ -228,7 +233,9 @@ def main(argv: list[str]) -> int:
         print(get(argv[1], argv[2], argv[3] if len(argv) > 3 else ""))
         return 0
     if len(argv) >= 4 and argv[0] == "sync":
-        return sync(argv[1], argv[2], argv[3], dry="--dry-run" in argv[4:])
+        rest = argv[4:]
+        far = rest[rest.index("--far-root") + 1] if "--far-root" in rest[:-1] else None
+        return sync(argv[1], argv[2], argv[3], dry="--dry-run" in rest, far_root=far)
     print(__doc__.split("\n\n")[1], file=sys.stderr)
     return 2
 

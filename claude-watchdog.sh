@@ -305,8 +305,13 @@ CLOSE_FINISHED="${WATCHDOG_CLOSE_FINISHED:-off}"
 # A key is kind:window:pane. Rewritten every pass with only the keys still
 # true, so a problem that ends is forgotten and comes back as new.
 REPORTS="$STATE_DIR/reports"
+# WHERE /proc IS. On Linux the real one. A Mac has none, so there it is a tree
+# muxproc.py writes once a pass in the same format (proc_scan; muxproc.py says
+# why files and not a second code path): every walk below reads $PROC and
+# means the same thing on both.
+if [ "${MUX_OS:-Linux}" = Darwin ]; then PROC="${MUX_PROC:-$STATE_DIR/proc}"; else PROC="${MUX_PROC:-/proc}"; fi
 # What /proc/uptime says, as a file: a test makes every process older with it.
-UPTIME_FILE="${MUX_UPTIME:-/proc/uptime}"
+UPTIME_FILE="${MUX_UPTIME:-$PROC/uptime}"
 # A HARD WIND-DOWN IS NOT A ONE-WAY DOOR. Band 2 tells a window to land its
 # step, write a handoff and STOP -- and nothing here used to start it again,
 # because the resume path fires only for a pane whose text says "hit your
@@ -333,7 +338,7 @@ SWAP_MAX_PCT="${WATCHDOG_SWAP_MAX_PCT:-80}"
 MEM_STOP_DEV="${WATCHDOG_MEM_STOP_DEV:-0}"
 # What the guard reads. A file, so a test can hand it a machine of any size;
 # nothing but the tests sets it.
-MEMINFO="${MUX_MEMINFO:-/proc/meminfo}"
+MEMINFO="${MUX_MEMINFO:-$PROC/meminfo}"
 # ITS VERDICT, rewritten every time the schedules are judged, for the
 # dashboard's badge:  epoch <TAB> avail_kb <TAB> swap_pct <TAB> ok|low|off|unknown
 #                     <TAB> since <TAB> reason
@@ -461,6 +466,11 @@ pane_footer_busy() {
 # account's, half the time.
 daemon_pid() {
   local pid pidf
+  if [ "${MUX_OS:-Linux}" = Darwin ]; then
+    # launchd's own record of the job's process (`pid = N` while it runs).
+    pid="$(launchctl print "$(mux_launchd_domain)/$(mux_launchd_label)" 2>/dev/null | awk '$1 == "pid" && $2 == "=" {print $3; exit}')"
+    if [ "${pid:-0}" -gt 0 ] 2>/dev/null; then printf '%s' "$pid"; return 0; fi
+  fi
   pid="$(systemctl --user show -p MainPID --value "$MUX_UNIT" 2>/dev/null)"
   if [ "${pid:-0}" -gt 0 ] 2>/dev/null; then printf '%s' "$pid"; return 0; fi
   pidf="$(mux_run_dir)/muxtopus-wd$MUX_SUFFIX.pid"
@@ -612,6 +622,64 @@ UNIT_DIR="$HOME/.config/systemd/user"
 UNIT="$UNIT_DIR/claude-watchdog$MUX_SUFFIX.service"
 SELF="$(readlink -f "$0")"
 SCRIPT_DIR="$(dirname "$SELF")"
+
+# ON A MAC, a launchd agent in place of the unit (docs/mac-host.md). The same
+# promises: started at load, started again when it exits (KeepAlive; launchd
+# throttles a crash loop to one start in ten seconds, as RestartSec=10 does),
+# the default account given no CLAUDE_CONFIG_DIR. PATH is written into it
+# because launchd starts jobs with /usr/bin:/bin:/usr/sbin:/sbin, which has
+# neither Homebrew's bash nor the GNU tools profile.sh would put first -- and
+# bash itself is named, since the shebang's `env bash` would find 3.2.
+if [ "${MUX_OS:-Linux}" = Darwin ] && { [ "$MODE" = install ] || [ "$MODE" = uninstall ]; }; then
+  plist="$(mux_launchd_plist)"; dom="$(mux_launchd_domain)"; label="$(mux_launchd_label)"
+  launchctl bootout "$dom/$label" >/dev/null 2>&1
+  if [ "$MODE" = uninstall ]; then rm -f "$plist"; echo "removed $plist"; exit 0; fi
+  mkdir -p "${plist%/*}" "$STATE_DIR"
+  xml() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+  bash_bin="$(command -v bash)"; [ -x /opt/homebrew/bin/bash ] && bash_bin=/opt/homebrew/bin/bash
+  {
+    cat <<PLISTEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(xml "$bash_bin")</string>
+    <string>$(xml "$SELF")</string>
+PLISTEOF
+    [ -n "$MUX_PROFILE" ] && printf '    <string>--profile</string>\n    <string>%s</string>\n' "$(xml "$MUX_PROFILE")"
+    cat <<PLISTEOF
+    <string>--daemon</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$(xml "$PATH")</string>
+PLISTEOF
+    [ -n "$MUX_PROFILE" ] && printf '    <key>CLAUDE_CONFIG_DIR</key><string>%s</string>\n' "$(xml "$MUX_CONFIG_DIR")"
+    cat <<PLISTEOF
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$(xml "$STATE_DIR/launchd.out")</string>
+  <key>StandardErrorPath</key><string>$(xml "$STATE_DIR/launchd.out")</string>
+</dict>
+</plist>
+PLISTEOF
+  } > "$plist"
+  launchctl bootstrap "$dom" "$plist" 2>/dev/null || launchctl load -w "$plist" 2>/dev/null
+  : > "$ENABLED"
+  sleep 1
+  if daemon_pid >/dev/null; then
+    echo "installed and running: $plist ($dom, account: $MUX_LABEL)"
+    echo "armed -- press w on the dashboard to disarm"
+    exit 0
+  fi
+  echo "installed but NOT running; check: launchctl print $dom/$label" >&2
+  exit 1
+fi
 
 if [ "$MODE" = uninstall ]; then
   systemctl --user disable --now "claude-watchdog$MUX_SUFFIX.service" 2>/dev/null
@@ -1618,8 +1686,8 @@ mem_dev_servers() {
   local d pid cmd st pg cwd
   local -a args
   local -A seen=()
-  for d in /proc/[0-9]*; do
-    pid="${d#/proc/}"
+  for d in "$PROC"/[0-9]*; do
+    pid="${d#"$PROC"/}"
     mapfile -d '' -t args < "$d/cmdline" 2>/dev/null || continue
     cmd="${args[*]}"
     case "$cmd" in
@@ -1669,7 +1737,7 @@ mem_stop_dev() {
   while IFS=$'\t' read -r sid name cwd mo pid; do
     [ -n "$sid" ] && [ -n "$cwd" ] && [ "$cwd" != - ] || continue
     start=0
-    if read -r st < "/proc/$pid/stat" 2>/dev/null; then
+    if read -r st < "$PROC/$pid/stat" 2>/dev/null; then
       st="${st##*) }"; read -r -a _f <<<"$st"; start="${_f[19]:-0}"
     fi
     # An opted-out session still OWNS its server -- it is only never told.
@@ -2387,9 +2455,12 @@ proc_scan() {
   local d pid st ppid
   local -a f
   PROC_PPID=(); PROC_KIDS=(); PROC_START=(); PROC_CMDC=()
+  # A Mac's /proc is rebuilt here, once a pass (~0.2 s for 750 processes,
+  # measured on an Apple-silicon Mac): everything after this reads it.
+  [ "${MUX_OS:-Linux}" = Darwin ] && [ -z "${MUX_PROC:-}" ] && "$MUX_PYTHON" "$WD_SRC/muxproc.py" build "$PROC" 2>>"$LOG"
   read -r PROC_UP _ 2>/dev/null < "$UPTIME_FILE"; PROC_UP="${PROC_UP%%.*}"
-  for d in /proc/[0-9]*; do
-    pid="${d#/proc/}"
+  for d in "$PROC"/[0-9]*; do
+    pid="${d#"$PROC"/}"
     read -r st 2>/dev/null < "$d/stat" || continue
     st="${st##*) }"; read -r -a f <<<"$st"
     ppid="${f[1]:-0}"
@@ -2400,7 +2471,7 @@ proc_scan() {
 proc_cmd() {
   local pid="$1"; local -a a
   if [ -z "${PROC_CMDC[$pid]+x}" ]; then
-    mapfile -d '' -t a 2>/dev/null < "/proc/$pid/cmdline"
+    mapfile -d '' -t a 2>/dev/null < "$PROC/$pid/cmdline"
     PROC_CMDC[$pid]="${a[*]}"
   fi
   printf '%s' "${PROC_CMDC[$pid]}"
@@ -2521,8 +2592,8 @@ tag_servers() {
   local tsv="$1" d pid cmd cwd port list=""
   local -a a
   local -A seen=()
-  for d in /proc/[0-9]*; do
-    pid="${d#/proc/}"
+  for d in "$PROC"/[0-9]*; do
+    pid="${d#"$PROC"/}"
     mapfile -d '' -t a 2>/dev/null < "$d/cmdline" || continue
     cmd="${a[*]}"
     case "$cmd" in
@@ -3315,14 +3386,25 @@ sched_send_rc() {
 # quit claude: the window vanished and the entry read `launched`. Accepting
 # it is the owner's call, once per machine, so this returns 2 with
 # PANE_BYPASS_ASK set and leaves the window on the warning for a person.
+#
+# NOR IS CLAUDE'S FIRST-RUN SETUP (PANE_ONBOARD, also 2). A Claude Code that
+# was signed in without ever being run at a terminal -- a token in the
+# environment, on a new lane host -- opens on its welcome screens (the text
+# style, the security notes, "Press Enter to continue"), and their menus draw
+# the same ❯. FOUND on the first Mac lane: the body was pasted into them, the
+# Enter only turned a page, and the entry read `launched` with nothing sent.
 pane_ready() {
   local pane="$1" tries="${2:-60}" i txt
-  PANE_TRUSTED="" PANE_BYPASS_ASK=""
+  PANE_TRUSTED="" PANE_BYPASS_ASK="" PANE_ONBOARD=""
   for i in $(seq 1 "$tries"); do
     sleep 0.5
     txt="$(mux_tmux capture-pane -p -t "$pane" 2>/dev/null || true)"
     if grep -q "Bypass Permissions mode" <<<"$txt" && grep -q "Yes, I accept" <<<"$txt"; then
       PANE_BYPASS_ASK=1
+      return 2
+    fi
+    if grep -qE "Press Enter to continue|Choose the text style" <<<"$txt"; then
+      PANE_ONBOARD=1
       return 2
     fi
     if [ -z "$PANE_TRUSTED" ] && grep -q "trust this folder" <<<"$txt"; then
@@ -3482,10 +3564,20 @@ launch_schedule() {
   # BOTH IDS. The pane is what gets typed into and sampled; the window id is
   # what the tree is keyed on, because it survives a rename and a reindex while
   # the name and the index do not.
+  # ON A MAC THE ACCOUNT'S ENVIRONMENT IS ~/.zshenv. tmux runs a command
+  # given as several words with execvp and no shell, so claude would start
+  # with only the tmux server's environment -- whatever the process that
+  # started that server had, which under launchd is nearly nothing. What
+  # the account sets up for its programs (its PATH, and anything Claude Code
+  # needs to sign in) is in the file zsh reads for every shell, so on a Mac
+  # whose login shell is zsh the lane starts as `zsh -c 'exec "$@"'`: zsh
+  # reads it, then becomes claude with the same argv. Linux execs as before.
+  local -a lwrap=()
+  [ "${MUX_OS:-Linux}" = Darwin ] && [ "$(mux_login_shell)" = /bin/zsh ] && lwrap=(/bin/zsh -c 'exec "$@"' claude-lane)
   read -r pane wid < <(mux_tmux new-window -d -P -F '#{pane_id} #{window_id}' \
           "${targs[@]}" -n "$wname" -c "$cwd" \
           "${MUX_TMUX_ENV[@]}" \
-          "$HOME/.local/bin/claude" ${model:+--model "$model"} ${effort:+--effort "$effort"} \
+          "${lwrap[@]}" "$HOME/.local/bin/claude" ${model:+--model "$model"} ${effort:+--effort "$effort"} \
             ${pmode:+--permission-mode "$pmode"} "${idargs[@]}" 2>/dev/null)
   if [ -z "$pane" ]; then
     sched_mark "$f" error
@@ -3514,6 +3606,8 @@ launch_schedule() {
     sched_mark "$f" error
     if [ -n "$PANE_BYPASS_ASK" ]; then
       log "schedule $(basename "$f"): claude in $wname asks to accept Bypass Permissions mode on this machine -- not answered, nothing pasted; accept it once in that window (or set skipDangerousModePermissionPrompt in ~/.claude/settings.json) and launch again"
+    elif [ -n "$PANE_ONBOARD" ]; then
+      log "schedule $(basename "$f"): claude in $wname is on its first-run setup screens on this machine -- not answered, nothing pasted; run \`claude\` once at a terminal here (or finish the screens in that window) and launch again"
     else
       log "schedule $(basename "$f"): claude never reached a prompt in $wname"
     fi
@@ -4313,7 +4407,7 @@ heartbeat() {
 # right: it comes back the same way.
 snap_flags_of_pid() {
   local pid="$1" a prev="" model="" effort="" pmode=""
-  if [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ]; then
+  if [ -n "$pid" ] && [ -r "$PROC/$pid/cmdline" ]; then
     while IFS= read -r -d '' a; do
       case "$prev" in
         --model) model="$a" ;;
@@ -4326,7 +4420,7 @@ snap_flags_of_pid() {
         --permission-mode=*) pmode="${a#*=}" ;;
       esac
       prev="$a"
-    done < "/proc/$pid/cmdline"
+    done < "$PROC/$pid/cmdline"
   fi
   printf '%s\t%s\t%s' "$model" "$effort" "$pmode"
 }
@@ -5064,8 +5158,8 @@ report_add() {
 report_e2e_holders() {
   local d pid kid kc age best up hops owner c
   local -a a k
-  for d in /proc/[0-9]*; do
-    pid="${d#/proc/}"
+  for d in "$PROC"/[0-9]*; do
+    pid="${d#"$PROC"/}"
     mapfile -d '' -t a 2>/dev/null < "$d/cmdline" || continue
     [ ${#a[@]} -gt 0 ] || continue          # a kernel thread has no argv
     # `e2e-slot ...` or `bash /path/e2e-slot ...` (its shebang runs it so).
@@ -5077,7 +5171,7 @@ report_e2e_holders() {
     case "${k[0]##*/}/${k[1]:-}" in e2e-slot/*|*/e2e-slot) continue ;; esac
     best=-1
     for kid in ${PROC_KIDS[$pid]-}; do
-      mapfile -d '' -t k 2>/dev/null < "/proc/$kid/cmdline" || continue
+      mapfile -d '' -t k 2>/dev/null < "$PROC/$kid/cmdline" || continue
       kc="${k[*]}"
       [ "$kc" = "sleep 5" ] && continue
       [ "${k[0]##*/}" = flock ] && continue
@@ -5411,7 +5505,7 @@ lost_runs() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${d##*/}" "$label" "$cnt" "${when:--}" "${nud:-0}" "${last:-0}" "${cause:--}" "${cmd//$'\t'/ }" "${cwd:--}"
   done
 }
-pid_start_of() { local s; read -r s 2>/dev/null < "/proc/$1/stat" || return 0; s="${s##*) }"; set -- $s; printf '%s' "${20:-}"; }
+pid_start_of() { local s; read -r s 2>/dev/null < "$PROC/$1/stat" || return 0; s="${s##*) }"; set -- $s; printf '%s' "${20:-}"; }
 
 # What a lost run is called: an e2e job when it ran one.
 lost_what() { case "$1" in *e2e*) printf 'e2e job' ;; *) printf 'job' ;; esac; }
@@ -5662,6 +5756,7 @@ report_health() {
     else
       echo "# host=$lh lanes=$(mux_host_get "$lh" lanes 0): no status from it yet"
     fi
+    host_health_row "$lh"
   done
   hb=""; [ -f "$HEARTBEAT" ] && read -r hb _ < "$HEARTBEAT"
   case "$hb" in ''|*[!0-9]*) age=-1 ;; *) age=$(( now - hb )) ;; esac
@@ -5756,12 +5851,121 @@ host_up() {
   return 1
 }
 
+# WHAT THE FAR MACHINE IS: its OS, arch and HOME, in HOST_OS, HOST_ARCH and
+# HOST_HOME, asked once a day and kept in $HOSTS_DIR/<host>/probe. Two things
+# hang on it (docs/mac-host.md):
+#   - a Darwin host's login shell is zsh, which cannot source profile.sh, so
+#     host_sh hands it the command inside `bash -c` (Homebrew's bash, which
+#     lib/mac-host-setup.sh put on the PATH every ssh command gets);
+#   - a Mac's HOME is /Users/<name>, never this machine's /home/<name>, so a
+#     path under HOME is translated on the way there (far_abs: the handed-
+#     over entry, the handover folder the sync keeps equal). Everything else
+#     already names the far side relative to its HOME (rel_home, far_path).
+# A Linux host with this HOME -- every pc host so far -- probes as exactly
+# that, and nothing it is sent changes. A probe that fails leaves all three
+# empty, which every caller reads as "the same as here": what this daemon did
+# before it asked.
+host_probe() {
+  local h="$1" f="$HOSTS_DIR/$1/probe"
+  HOST_OS=""; HOST_ARCH=""; HOST_HOME=""
+  if [ ! -s "$f" ] || [ -z "$(find "$f" -mmin -1440 2>/dev/null)" ]; then
+    mux_host_ssh "$h" || return 1
+    mkdir -p "${f%/*}"
+    # POSIX sh on purpose: on a Mac this runs in zsh, before any bash.
+    if "${MUX_HOST_SSH[@]}" 'printf "os=%s\narch=%s\nhome=%s\n" "$(uname -s)" "$(uname -m)" "$HOME"' \
+         </dev/null > "$f.tmp" 2>/dev/null && grep -q '^os=.' "$f.tmp" && grep -q '^home=/' "$f.tmp"; then
+      mv "$f.tmp" "$f"
+    else
+      rm -f "$f.tmp"; [ -s "$f" ] || return 1
+    fi
+  fi
+  HOST_OS="$(sed -n 's/^os=//p' "$f")"; HOST_ARCH="$(sed -n 's/^arch=//p' "$f")"; HOST_HOME="$(sed -n 's/^home=//p' "$f")"
+  return 0
+}
+
+# A path here, as the same place is spelled on HOST (call host_probe first):
+# under this HOME it moves to the far HOME, anything else stays.
+far_abs() {
+  case "$1" in
+    "$HOME"/*) [ -n "${HOST_HOME:-}" ] && printf '%s' "$HOST_HOME/${1#"$HOME"/}" || printf '%s' "$1" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 # One command on HOST, with its muxtopus loaded: the far profile.sh, so
 # mux_tmux there names ITS tmux socket.
 host_sh() {
-  local h="$1"; shift
+  local h="$1" cmd; shift
   mux_host_ssh "$h" || return 1
-  "${MUX_HOST_SSH[@]}" ". $(far_path "$SCRIPT_DIR/profile.sh") >/dev/null 2>&1; $*" </dev/null
+  cmd=". $(far_path "$SCRIPT_DIR/profile.sh") >/dev/null 2>&1; $*"
+  host_probe "$h" >/dev/null 2>&1
+  # zsh's $'...' quoting is bash's, so %q survives the far shell's parse.
+  [ "$HOST_OS" = Darwin ] && cmd="exec bash -c $(printf '%q' "$cmd")"
+  mux_host_ssh "$h"
+  "${MUX_HOST_SSH[@]}" "$cmd" </dev/null
+}
+
+# --health's SECOND LINE for a lane host, asked of it live (one ssh call):
+#   #   mac1: up, Darwin arm64, 58 of 64 GB free, lanes 1 of 4 in use; bash 5.3.20 tmux 3.8 ...
+# The command is POSIX sh, because a Mac runs it in zsh, and it reads memory
+# the way that machine can: MemAvailable on Linux, free + inactive +
+# speculative pages on a Mac (muxproc.py says why those three). A tool it
+# cannot find is `-`, which is the answer to "why does nothing launch there".
+# AUTH: does claude there answer at all -- `claude -p` with a one-word
+# prompt on the smallest model, its exit code and nothing else, so no reply,
+# account or credential is ever printed. It runs as a lane does there (the
+# ssh command's shell reads the same environment files a lane's zsh does).
+# A real request costs a little, so one answer is kept an hour in
+# ~/.cache/muxtopus-auth (an epoch and an exit code, nothing more).
+HOST_HEALTH_SH='printf "os=%s %s\n" "$(uname -s)" "$(uname -m)"
+af="$HOME/.cache/muxtopus-auth"; now="$(date +%s)"; at=0; rc=""
+[ -r "$af" ] && read -r at rc < "$af"
+if ! command -v claude >/dev/null 2>&1; then printf "auth=-\n"
+else
+  if [ -z "$rc" ] || [ $(( now - ${at:-0} )) -gt 3600 ]; then
+    # Two spelled-out calls, not "$to claude": zsh does not split an
+    # unquoted variable, so "timeout 120" would be one command name.
+    if command -v timeout >/dev/null 2>&1; then
+      (cd "$HOME" && timeout 120 claude -p --model haiku "Reply with the single word ok." </dev/null >/dev/null 2>&1); rc=$?
+    else
+      (cd "$HOME" && claude -p --model haiku "Reply with the single word ok." </dev/null >/dev/null 2>&1); rc=$?
+    fi
+    at="$now"; mkdir -p "$HOME/.cache"; printf "%s %s\n" "$at" "$rc" > "$af"
+  fi
+  printf "auth=%s %s\n" "$rc" "$(( (now - at) / 60 ))"
+fi
+for t in bash tmux node claude git rsync flock python3; do
+  if command -v "$t" >/dev/null 2>&1; then
+    if [ "$t" = tmux ]; then v="$(tmux -V 2>/dev/null)"; else v="$("$t" --version 2>&1 | head -1)"; fi
+    v="$(printf "%s" "$v" | grep -oE "[0-9]+(\.[0-9]+)+" | head -1)"; printf "%s=%s\n" "$t" "${v:-?}"
+  else printf "%s=-\n" "$t"; fi
+done
+if [ -r /proc/meminfo ]; then
+  awk "/^MemTotal:/{t=\$2} /^MemAvailable:/{a=\$2} END{printf \"mem=%d %d\\n\", a/1048576, t/1048576}" /proc/meminfo
+else
+  vm_stat | awk -v p="$(sysctl -n hw.pagesize)" -v t="$(sysctl -n hw.memsize)" "/^Pages free:/{f=\$3} /^Pages inactive:/{i=\$3} /^Pages speculative:/{s=\$3} END{printf \"mem=%d %d\\n\", (f+i+s)*p/1073741824, t/1073741824}"
+fi'
+host_health_row() {
+  local h="$1" out os mem auth tools="" t v cap n=0 f="$HOSTS_DIR/$1/status.tsv"
+  cap="$(mux_host_get "$h" lanes 0)"
+  [ -f "$f" ] && n="$(awk -F'\t' '$2 != "status" && $2 != "-"' "$f" | grep -c '')"
+  if ! host_up "$h" || ! out="$("${MUX_HOST_SSH[@]}" "$HOST_HEALTH_SH" </dev/null 2>/dev/null)" || [ -z "$out" ]; then
+    echo "#   $h: does not answer (lanes $n of $cap in use at its last status)"
+    return 0
+  fi
+  os="$(sed -n 's/^os=//p' <<<"$out")"
+  mem="$(sed -n 's/^mem=//p' <<<"$out")"
+  for t in bash tmux node claude git rsync flock python3; do
+    v="$(sed -n "s/^$t=//p" <<<"$out")"; tools+=" $t ${v:--}"
+  done
+  auth="$(sed -n 's/^auth=//p' <<<"$out")"
+  case "$auth" in
+    '') auth="claude auth unknown" ;;
+    -) auth="no claude" ;;
+    "0 "*) auth="claude signed in (claude -p ok, ${auth#* }m ago)" ;;
+    *) auth="claude NOT signed in (claude -p exit ${auth%% *}, ${auth#* }m ago)" ;;
+  esac
+  echo "#   $h: up, ${os:-?}, $(if [ -n "$mem" ]; then echo "${mem% *} of ${mem#* } GB free"; else echo "memory unknown"; fi), lanes $n of $cap in use, $auth;$tools"
 }
 
 # tmux where PANE is: `pane_tmux %3 capture-pane -p` here, `pane_tmux pc:%3 ...`
@@ -5826,6 +6030,17 @@ host_handoff() {
   # differently there would write a file nothing here watches.
   sed -i "1i slug: $(sched_slug "$f")" "$tmp"
   sed -i "1i status: pending" "$tmp"; sed -i "1i at: $(date '+%Y-%m-%d %H:%M')" "$tmp"
+  # A FAR HOME OF ITS OWN (a Mac): the entry's paths under this HOME -- its
+  # cwd:, the handover and brief paths its text names -- are written as the
+  # far machine spells them, or the lane would start in, and report to, a
+  # folder that does not exist there. A host with this HOME is sent the
+  # entry as it was.
+  host_probe "$h" >/dev/null 2>&1
+  if [ -n "$HOST_HOME" ] && [ "$HOST_HOME" != "$HOME" ]; then
+    local hq fq
+    hq="$(printf '%s' "$HOME/" | sed 's/[][\\/.*^$|]/\\&/g')"; fq="$(printf '%s' "$HOST_HOME/" | sed 's/[\\/&|]/\\&/g')"
+    sed -i "s|$hq|$fq|g" "$tmp"
+  fi
   mux_host_ssh "$h"
   local rsh; rsh="$(printf '%q ' "${MUX_HOST_SSH[@]:0:${#MUX_HOST_SSH[@]}-1}")"
   if ! { "${MUX_HOST_SSH[@]}" "mkdir -p $(printf %q "$sched_rel")/templates" </dev/null \
@@ -5863,18 +6078,23 @@ hosts_pass() {
     strel="$(rel_home "${XDG_STATE_HOME:-$HOME/.local/state}/muxtopus/stats$MUX_SUFFIX")"
     timeout 60 rsync -a -e "$rsh" "$tgt:$srel/status.tsv" "$tgt:$srel/tree.tsv" "$tgt:$srel/heartbeat" "$d/" 2>/dev/null
     timeout 60 rsync -a -e "$rsh" "$tgt:$strel/ledger.tsv" "$d/" 2>/dev/null
+    host_probe "$h" >/dev/null 2>&1
     timeout 120 "$MUX_PYTHON" "$SCRIPT_DIR/muxhosts.py" sync "$h" "$MUX_HANDOVERS" "$d/handovers.manifest" \
-      >> "$d/sync.log" 2>&1 || log "host $h: the handover sync failed (rc $?): $(tail -1 "$d/sync.log")"
+      ${HOST_HOME:+--far-root "$(far_abs "$MUX_HANDOVERS")"} >> "$d/sync.log" 2>&1 || log "host $h: the handover sync failed (rc $?): $(tail -1 "$d/sync.log")"
     # Keep the log to its last thousand lines.
     [ "$(grep -c '' "$d/sync.log" 2>/dev/null)" -gt 2000 ] && { tail -1000 "$d/sync.log" > "$d/sync.log.tmp"; mv "$d/sync.log.tmp" "$d/sync.log"; }
-    # The panes of its lanes, into this tree.
+    # The panes of its lanes, into this tree. The far rows are read by awk's
+    # columns, not read's: a tab is whitespace to IFS, so a lane with no
+    # parent (an empty second column) had its window id read as the parent
+    # and its pane as the window -- found on the first Mac lane, which was
+    # handed over without one.
     if [ -f "$d/tree.tsv" ] && [ -f "$TREE" ]; then
-      while IFS=$'\t' read -r slug _ wid pane _; do
+      while IFS=$'\t' read -r slug wid pane; do
         [ -n "$slug" ] || continue
         awk -F'\t' -v s="$slug" -v h="$h:" '$1 == s && index($3, h) == 1 {f = 1} END {exit !f}' "$TREE" || continue
         awk -F'\t' -v OFS='\t' -v s="$slug" -v w="$h:$wid" -v p="$h:$pane" \
           '$1 == s { $3 = w; $4 = p } { print }' "$TREE" > "$TREE.tmp" && mv "$TREE.tmp" "$TREE"
-      done < "$d/tree.tsv"
+      done < <(awk -F'\t' -v OFS='\t' '$1 != "" {print $1, $3, $4}' "$d/tree.tsv")
     fi
     # The entries handed there in the last day: the far copy's status, when
     # it is a failure, is this entry's.

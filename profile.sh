@@ -22,6 +22,60 @@
 # to ask about an account other than its own (the installer, `muxtopus ls`, a
 # health check that must report on every account rather than the current one).
 
+# ------------------------------------------------------------------ macOS
+# ON A MAC, GNU USERLAND FIRST (docs/mac-host.md). Every script here was
+# written against GNU tools -- `sed -i`, `date -d`, `stat -c`, `find -printf`,
+# `timeout`, `readlink -f` -- and bash 4 (`declare -A`, `mapfile`). macOS
+# ships bash 3.2 and the BSD tools, and an ssh command or a launchd job gets
+# PATH=/usr/bin:/bin:/usr/sbin:/sbin with no Homebrew on it at all. Porting
+# every call to both dialects would double the code that types into
+# terminals; Homebrew's GNU packages install under their real names in
+# libexec/gnubin, so putting those first makes the same code mean the same
+# thing. lib/mac-host-setup.sh installs them.
+#
+# $OSTYPE, not `uname`: a builtin, so on Linux this block costs nothing and
+# changes nothing. A script that was started by bash 3.2 (a bare `bash` before
+# PATH was fixed) is re-run once under Homebrew's bash, with its own argv --
+# only for a script file, never for a shell that sourced this by hand.
+case "${OSTYPE:-}" in
+  darwin*)
+    MUX_OS=Darwin
+    for _mux_d in "$HOME/.local/bin" /opt/homebrew/bin /opt/homebrew/sbin \
+                  /opt/homebrew/opt/{rsync,gawk}/bin \
+                  /opt/homebrew/opt/{coreutils,findutils,gnu-sed,grep,gnu-tar}/libexec/gnubin; do
+      [ -d "$_mux_d" ] || continue
+      case ":$PATH:" in *":$_mux_d:"*) ;; *) PATH="$_mux_d:$PATH" ;; esac
+    done
+    unset _mux_d
+    export PATH
+    if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] && [ -x /opt/homebrew/bin/bash ] && [ -f "$0" ] \
+       && [ "${BASH_SOURCE[1]:-}" = "$0" ] && [ -z "${MUX_REEXEC:-}" ]; then
+      MUX_REEXEC=1 exec /opt/homebrew/bin/bash "$0" "$@"
+    fi
+    ;;
+  *) MUX_OS="${MUX_OS:-Linux}" ;;
+esac
+# THE WATCHDOG UNDER launchd (a Mac has no systemd): its job label, and the
+# domain it is loaded in -- gui/<uid> while somebody is logged in at the
+# screen, user/<uid> on a Mac only ever reached by ssh, which has no gui
+# domain to load into. claude-watchdog.sh --install writes the agent.
+mux_launchd_label() { printf 'muxtopus.claude-watchdog%s' "${MUX_SUFFIX:-}"; }
+mux_launchd_domain() {
+  if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then printf 'gui/%s' "$(id -u)"; else printf 'user/%s' "$(id -u)"; fi
+}
+# The account's login shell as the system records it (not $SHELL, which a
+# launchd job does not get): dscl on a Mac, the passwd entry elsewhere.
+mux_login_shell() {
+  local s=""
+  if [ "${MUX_OS:-Linux}" = Darwin ]; then
+    s="$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{print $2}')"
+  else
+    s="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)"
+  fi
+  printf '%s' "${s:-/bin/sh}"
+}
+mux_launchd_plist() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$(mux_launchd_label)"; }
+
 # ------------------------------------------------------------------ config
 # WHERE THE DATA LIVES is a setting, not a constant: this started life in a
 # personal ~/.code and is published for people who reasonably expect XDG.
