@@ -3386,14 +3386,25 @@ sched_send_rc() {
 # quit claude: the window vanished and the entry read `launched`. Accepting
 # it is the owner's call, once per machine, so this returns 2 with
 # PANE_BYPASS_ASK set and leaves the window on the warning for a person.
+#
+# NOR IS CLAUDE'S FIRST-RUN SETUP (PANE_ONBOARD, also 2). A Claude Code that
+# was signed in without ever being run at a terminal -- a token in the
+# environment, on a new lane host -- opens on its welcome screens (the text
+# style, the security notes, "Press Enter to continue"), and their menus draw
+# the same ❯. FOUND on the first Mac lane: the body was pasted into them, the
+# Enter only turned a page, and the entry read `launched` with nothing sent.
 pane_ready() {
   local pane="$1" tries="${2:-60}" i txt
-  PANE_TRUSTED="" PANE_BYPASS_ASK=""
+  PANE_TRUSTED="" PANE_BYPASS_ASK="" PANE_ONBOARD=""
   for i in $(seq 1 "$tries"); do
     sleep 0.5
     txt="$(mux_tmux capture-pane -p -t "$pane" 2>/dev/null || true)"
     if grep -q "Bypass Permissions mode" <<<"$txt" && grep -q "Yes, I accept" <<<"$txt"; then
       PANE_BYPASS_ASK=1
+      return 2
+    fi
+    if grep -qE "Press Enter to continue|Choose the text style" <<<"$txt"; then
+      PANE_ONBOARD=1
       return 2
     fi
     if [ -z "$PANE_TRUSTED" ] && grep -q "trust this folder" <<<"$txt"; then
@@ -3553,10 +3564,20 @@ launch_schedule() {
   # BOTH IDS. The pane is what gets typed into and sampled; the window id is
   # what the tree is keyed on, because it survives a rename and a reindex while
   # the name and the index do not.
+  # ON A MAC THE ACCOUNT'S ENVIRONMENT IS ~/.zshenv. tmux runs a command
+  # given as several words with execvp and no shell, so claude would start
+  # with only the tmux server's environment -- whatever the process that
+  # started that server had, which under launchd is nearly nothing. What
+  # the account sets up for its programs (its PATH, and anything Claude Code
+  # needs to sign in) is in the file zsh reads for every shell, so on a Mac
+  # whose login shell is zsh the lane starts as `zsh -c 'exec "$@"'`: zsh
+  # reads it, then becomes claude with the same argv. Linux execs as before.
+  local -a lwrap=()
+  [ "${MUX_OS:-Linux}" = Darwin ] && [ "$(mux_login_shell)" = /bin/zsh ] && lwrap=(/bin/zsh -c 'exec "$@"' claude-lane)
   read -r pane wid < <(mux_tmux new-window -d -P -F '#{pane_id} #{window_id}' \
           "${targs[@]}" -n "$wname" -c "$cwd" \
           "${MUX_TMUX_ENV[@]}" \
-          "$HOME/.local/bin/claude" ${model:+--model "$model"} ${effort:+--effort "$effort"} \
+          "${lwrap[@]}" "$HOME/.local/bin/claude" ${model:+--model "$model"} ${effort:+--effort "$effort"} \
             ${pmode:+--permission-mode "$pmode"} "${idargs[@]}" 2>/dev/null)
   if [ -z "$pane" ]; then
     sched_mark "$f" error
@@ -3585,6 +3606,8 @@ launch_schedule() {
     sched_mark "$f" error
     if [ -n "$PANE_BYPASS_ASK" ]; then
       log "schedule $(basename "$f"): claude in $wname asks to accept Bypass Permissions mode on this machine -- not answered, nothing pasted; accept it once in that window (or set skipDangerousModePermissionPrompt in ~/.claude/settings.json) and launch again"
+    elif [ -n "$PANE_ONBOARD" ]; then
+      log "schedule $(basename "$f"): claude in $wname is on its first-run setup screens on this machine -- not answered, nothing pasted; run \`claude\` once at a terminal here (or finish the screens in that window) and launch again"
     else
       log "schedule $(basename "$f"): claude never reached a prompt in $wname"
     fi
@@ -5888,7 +5911,29 @@ host_sh() {
 # the way that machine can: MemAvailable on Linux, free + inactive +
 # speculative pages on a Mac (muxproc.py says why those three). A tool it
 # cannot find is `-`, which is the answer to "why does nothing launch there".
+# AUTH: does claude there answer at all -- `claude -p` with a one-word
+# prompt on the smallest model, its exit code and nothing else, so no reply,
+# account or credential is ever printed. It runs as a lane does there (the
+# ssh command's shell reads the same environment files a lane's zsh does).
+# A real request costs a little, so one answer is kept an hour in
+# ~/.cache/muxtopus-auth (an epoch and an exit code, nothing more).
 HOST_HEALTH_SH='printf "os=%s %s\n" "$(uname -s)" "$(uname -m)"
+af="$HOME/.cache/muxtopus-auth"; now="$(date +%s)"; at=0; rc=""
+[ -r "$af" ] && read -r at rc < "$af"
+if ! command -v claude >/dev/null 2>&1; then printf "auth=-\n"
+else
+  if [ -z "$rc" ] || [ $(( now - ${at:-0} )) -gt 3600 ]; then
+    # Two spelled-out calls, not "$to claude": zsh does not split an
+    # unquoted variable, so "timeout 120" would be one command name.
+    if command -v timeout >/dev/null 2>&1; then
+      (cd "$HOME" && timeout 120 claude -p --model haiku "Reply with the single word ok." </dev/null >/dev/null 2>&1); rc=$?
+    else
+      (cd "$HOME" && claude -p --model haiku "Reply with the single word ok." </dev/null >/dev/null 2>&1); rc=$?
+    fi
+    at="$now"; mkdir -p "$HOME/.cache"; printf "%s %s\n" "$at" "$rc" > "$af"
+  fi
+  printf "auth=%s %s\n" "$rc" "$(( (now - at) / 60 ))"
+fi
 for t in bash tmux node claude git rsync flock python3; do
   if command -v "$t" >/dev/null 2>&1; then
     if [ "$t" = tmux ]; then v="$(tmux -V 2>/dev/null)"; else v="$("$t" --version 2>&1 | head -1)"; fi
@@ -5901,7 +5946,7 @@ else
   vm_stat | awk -v p="$(sysctl -n hw.pagesize)" -v t="$(sysctl -n hw.memsize)" "/^Pages free:/{f=\$3} /^Pages inactive:/{i=\$3} /^Pages speculative:/{s=\$3} END{printf \"mem=%d %d\\n\", (f+i+s)*p/1073741824, t/1073741824}"
 fi'
 host_health_row() {
-  local h="$1" out os mem tools="" t v cap n=0 f="$HOSTS_DIR/$1/status.tsv"
+  local h="$1" out os mem auth tools="" t v cap n=0 f="$HOSTS_DIR/$1/status.tsv"
   cap="$(mux_host_get "$h" lanes 0)"
   [ -f "$f" ] && n="$(awk -F'\t' '$2 != "status" && $2 != "-"' "$f" | grep -c '')"
   if ! host_up "$h" || ! out="$("${MUX_HOST_SSH[@]}" "$HOST_HEALTH_SH" </dev/null 2>/dev/null)" || [ -z "$out" ]; then
@@ -5913,7 +5958,14 @@ host_health_row() {
   for t in bash tmux node claude git rsync flock python3; do
     v="$(sed -n "s/^$t=//p" <<<"$out")"; tools+=" $t ${v:--}"
   done
-  echo "#   $h: up, ${os:-?}, $(if [ -n "$mem" ]; then echo "${mem% *} of ${mem#* } GB free"; else echo "memory unknown"; fi), lanes $n of $cap in use;$tools"
+  auth="$(sed -n 's/^auth=//p' <<<"$out")"
+  case "$auth" in
+    '') auth="claude auth unknown" ;;
+    -) auth="no claude" ;;
+    "0 "*) auth="claude signed in (claude -p ok, ${auth#* }m ago)" ;;
+    *) auth="claude NOT signed in (claude -p exit ${auth%% *}, ${auth#* }m ago)" ;;
+  esac
+  echo "#   $h: up, ${os:-?}, $(if [ -n "$mem" ]; then echo "${mem% *} of ${mem#* } GB free"; else echo "memory unknown"; fi), lanes $n of $cap in use, $auth;$tools"
 }
 
 # tmux where PANE is: `pane_tmux %3 capture-pane -p` here, `pane_tmux pc:%3 ...`

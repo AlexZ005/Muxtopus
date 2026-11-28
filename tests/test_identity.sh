@@ -136,6 +136,19 @@ check "marked error, not launched" grep -q '^status: error' "$SC/lane-bypass.md"
 sleep 2  # the previous section's paste may still be arriving: look for this body, not for silence
 check "nothing was pasted into it" bash -c '! grep -q bypass-body <<<"$1"' _ "$(keys)"
 check "the log says it asks to accept the mode" grep -q 'lane-bypass.md: claude in .* asks to accept Bypass Permissions mode' "$ST/log"
+
+echo "== claude's first-run screens: never answered, never taken for a prompt"
+# A host whose claude was signed in by a token and never run at a terminal
+# opens on its welcome screens, whose menus draw the same ❯ (the first Mac lane).
+printf ' Welcome to Claude Code\n Security notes:\n ❯ 1. Claude can make mistakes.\n Press Enter to continue\n' > "$HOME/fake-screen"
+entry lane-onboard work "onboard-body"
+rm -f "$HOME/fake-claude.keys" "$HOME/fake-claude.argv"
+"$W" --once >/dev/null 2>&1
+for i in $(seq 40); do grep -q '^status: error' "$SC/lane-onboard.md" && break; sleep 0.25; done
+check "first-run: marked error, not launched" grep -q '^status: error' "$SC/lane-onboard.md"
+sleep 2
+check "..nothing was pasted into it" bash -c '! grep -q onboard-body <<<"$1"' _ "$(keys)"
+check "..the log says to run claude once" grep -q 'lane-onboard.md: claude in .* is on its first-run setup screens' "$ST/log"
 printf '● ready\n❯ \n' > "$HOME/fake-screen"
 
 sb_done

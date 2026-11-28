@@ -63,6 +63,17 @@ mux_launchd_label() { printf 'muxtopus.claude-watchdog%s' "${MUX_SUFFIX:-}"; }
 mux_launchd_domain() {
   if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then printf 'gui/%s' "$(id -u)"; else printf 'user/%s' "$(id -u)"; fi
 }
+# The account's login shell as the system records it (not $SHELL, which a
+# launchd job does not get): dscl on a Mac, the passwd entry elsewhere.
+mux_login_shell() {
+  local s=""
+  if [ "${MUX_OS:-Linux}" = Darwin ]; then
+    s="$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{print $2}')"
+  else
+    s="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)"
+  fi
+  printf '%s' "${s:-/bin/sh}"
+}
 mux_launchd_plist() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$(mux_launchd_label)"; }
 
 # ------------------------------------------------------------------ config
