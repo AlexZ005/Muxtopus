@@ -5670,6 +5670,7 @@ report_health() {
     else
       echo "# host=$lh lanes=$(mux_host_get "$lh" lanes 0): no status from it yet"
     fi
+    host_health_row "$lh"
   done
   hb=""; [ -f "$HEARTBEAT" ] && read -r hb _ < "$HEARTBEAT"
   case "$hb" in ''|*[!0-9]*) age=-1 ;; *) age=$(( now - hb )) ;; esac
@@ -5764,12 +5765,92 @@ host_up() {
   return 1
 }
 
+# WHAT THE FAR MACHINE IS: its OS, arch and HOME, in HOST_OS, HOST_ARCH and
+# HOST_HOME, asked once a day and kept in $HOSTS_DIR/<host>/probe. Two things
+# hang on it (docs/mac-host.md):
+#   - a Darwin host's login shell is zsh, which cannot source profile.sh, so
+#     host_sh hands it the command inside `bash -c` (Homebrew's bash, which
+#     lib/mac-host-setup.sh put on the PATH every ssh command gets);
+#   - a Mac's HOME is /Users/<name>, never this machine's /home/<name>, so a
+#     path under HOME is translated on the way there (far_abs: the handed-
+#     over entry, the handover folder the sync keeps equal). Everything else
+#     already names the far side relative to its HOME (rel_home, far_path).
+# A Linux host with this HOME -- every pc host so far -- probes as exactly
+# that, and nothing it is sent changes. A probe that fails leaves all three
+# empty, which every caller reads as "the same as here": what this daemon did
+# before it asked.
+host_probe() {
+  local h="$1" f="$HOSTS_DIR/$1/probe"
+  HOST_OS=""; HOST_ARCH=""; HOST_HOME=""
+  if [ ! -s "$f" ] || [ -z "$(find "$f" -mmin -1440 2>/dev/null)" ]; then
+    mux_host_ssh "$h" || return 1
+    mkdir -p "${f%/*}"
+    # POSIX sh on purpose: on a Mac this runs in zsh, before any bash.
+    if "${MUX_HOST_SSH[@]}" 'printf "os=%s\narch=%s\nhome=%s\n" "$(uname -s)" "$(uname -m)" "$HOME"' \
+         </dev/null > "$f.tmp" 2>/dev/null && grep -q '^os=.' "$f.tmp" && grep -q '^home=/' "$f.tmp"; then
+      mv "$f.tmp" "$f"
+    else
+      rm -f "$f.tmp"; [ -s "$f" ] || return 1
+    fi
+  fi
+  HOST_OS="$(sed -n 's/^os=//p' "$f")"; HOST_ARCH="$(sed -n 's/^arch=//p' "$f")"; HOST_HOME="$(sed -n 's/^home=//p' "$f")"
+  return 0
+}
+
+# A path here, as the same place is spelled on HOST (call host_probe first):
+# under this HOME it moves to the far HOME, anything else stays.
+far_abs() {
+  case "$1" in
+    "$HOME"/*) [ -n "${HOST_HOME:-}" ] && printf '%s' "$HOST_HOME/${1#"$HOME"/}" || printf '%s' "$1" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 # One command on HOST, with its muxtopus loaded: the far profile.sh, so
 # mux_tmux there names ITS tmux socket.
 host_sh() {
-  local h="$1"; shift
+  local h="$1" cmd; shift
   mux_host_ssh "$h" || return 1
-  "${MUX_HOST_SSH[@]}" ". $(far_path "$SCRIPT_DIR/profile.sh") >/dev/null 2>&1; $*" </dev/null
+  cmd=". $(far_path "$SCRIPT_DIR/profile.sh") >/dev/null 2>&1; $*"
+  host_probe "$h" >/dev/null 2>&1
+  # zsh's $'...' quoting is bash's, so %q survives the far shell's parse.
+  [ "$HOST_OS" = Darwin ] && cmd="exec bash -c $(printf '%q' "$cmd")"
+  mux_host_ssh "$h"
+  "${MUX_HOST_SSH[@]}" "$cmd" </dev/null
+}
+
+# --health's SECOND LINE for a lane host, asked of it live (one ssh call):
+#   #   mac1: up, Darwin arm64, 240 of 256 GB free, lanes 1 of 4 in use; bash 5.3.20 tmux 3.8 ...
+# The command is POSIX sh, because a Mac runs it in zsh, and it reads memory
+# the way that machine can: MemAvailable on Linux, free + inactive +
+# speculative pages on a Mac (muxproc.py says why those three). A tool it
+# cannot find is `-`, which is the answer to "why does nothing launch there".
+HOST_HEALTH_SH='printf "os=%s %s\n" "$(uname -s)" "$(uname -m)"
+for t in bash tmux node claude git rsync flock python3; do
+  if command -v "$t" >/dev/null 2>&1; then
+    if [ "$t" = tmux ]; then v="$(tmux -V 2>/dev/null)"; else v="$("$t" --version 2>&1 | head -1)"; fi
+    v="$(printf "%s" "$v" | grep -oE "[0-9]+(\.[0-9]+)+" | head -1)"; printf "%s=%s\n" "$t" "${v:-?}"
+  else printf "%s=-\n" "$t"; fi
+done
+if [ -r /proc/meminfo ]; then
+  awk "/^MemTotal:/{t=\$2} /^MemAvailable:/{a=\$2} END{printf \"mem=%d %d\\n\", a/1048576, t/1048576}" /proc/meminfo
+else
+  vm_stat | awk -v p="$(sysctl -n hw.pagesize)" -v t="$(sysctl -n hw.memsize)" "/^Pages free:/{f=\$3} /^Pages inactive:/{i=\$3} /^Pages speculative:/{s=\$3} END{printf \"mem=%d %d\\n\", (f+i+s)*p/1073741824, t/1073741824}"
+fi'
+host_health_row() {
+  local h="$1" out os mem tools="" t v cap n=0 f="$HOSTS_DIR/$1/status.tsv"
+  cap="$(mux_host_get "$h" lanes 0)"
+  [ -f "$f" ] && n="$(awk -F'\t' '$2 != "status" && $2 != "-"' "$f" | grep -c '')"
+  if ! host_up "$h" || ! out="$("${MUX_HOST_SSH[@]}" "$HOST_HEALTH_SH" </dev/null 2>/dev/null)" || [ -z "$out" ]; then
+    echo "#   $h: does not answer (lanes $n of $cap in use at its last status)"
+    return 0
+  fi
+  os="$(sed -n 's/^os=//p' <<<"$out")"
+  mem="$(sed -n 's/^mem=//p' <<<"$out")"
+  for t in bash tmux node claude git rsync flock python3; do
+    v="$(sed -n "s/^$t=//p" <<<"$out")"; tools+=" $t ${v:--}"
+  done
+  echo "#   $h: up, ${os:-?}, $(if [ -n "$mem" ]; then echo "${mem% *} of ${mem#* } GB free"; else echo "memory unknown"; fi), lanes $n of $cap in use;$tools"
 }
 
 # tmux where PANE is: `pane_tmux %3 capture-pane -p` here, `pane_tmux pc:%3 ...`
@@ -5834,6 +5915,17 @@ host_handoff() {
   # differently there would write a file nothing here watches.
   sed -i "1i slug: $(sched_slug "$f")" "$tmp"
   sed -i "1i status: pending" "$tmp"; sed -i "1i at: $(date '+%Y-%m-%d %H:%M')" "$tmp"
+  # A FAR HOME OF ITS OWN (a Mac): the entry's paths under this HOME -- its
+  # cwd:, the handover and brief paths its text names -- are written as the
+  # far machine spells them, or the lane would start in, and report to, a
+  # folder that does not exist there. A host with this HOME is sent the
+  # entry as it was.
+  host_probe "$h" >/dev/null 2>&1
+  if [ -n "$HOST_HOME" ] && [ "$HOST_HOME" != "$HOME" ]; then
+    local hq fq
+    hq="$(printf '%s' "$HOME/" | sed 's/[][\\/.*^$|]/\\&/g')"; fq="$(printf '%s' "$HOST_HOME/" | sed 's/[\\/&|]/\\&/g')"
+    sed -i "s|$hq|$fq|g" "$tmp"
+  fi
   mux_host_ssh "$h"
   local rsh; rsh="$(printf '%q ' "${MUX_HOST_SSH[@]:0:${#MUX_HOST_SSH[@]}-1}")"
   if ! { "${MUX_HOST_SSH[@]}" "mkdir -p $(printf %q "$sched_rel")/templates" </dev/null \
@@ -5871,8 +5963,9 @@ hosts_pass() {
     strel="$(rel_home "${XDG_STATE_HOME:-$HOME/.local/state}/muxtopus/stats$MUX_SUFFIX")"
     timeout 60 rsync -a -e "$rsh" "$tgt:$srel/status.tsv" "$tgt:$srel/tree.tsv" "$tgt:$srel/heartbeat" "$d/" 2>/dev/null
     timeout 60 rsync -a -e "$rsh" "$tgt:$strel/ledger.tsv" "$d/" 2>/dev/null
+    host_probe "$h" >/dev/null 2>&1
     timeout 120 "$MUX_PYTHON" "$SCRIPT_DIR/muxhosts.py" sync "$h" "$MUX_HANDOVERS" "$d/handovers.manifest" \
-      >> "$d/sync.log" 2>&1 || log "host $h: the handover sync failed (rc $?): $(tail -1 "$d/sync.log")"
+      ${HOST_HOME:+--far-root "$(far_abs "$MUX_HANDOVERS")"} >> "$d/sync.log" 2>&1 || log "host $h: the handover sync failed (rc $?): $(tail -1 "$d/sync.log")"
     # Keep the log to its last thousand lines.
     [ "$(grep -c '' "$d/sync.log" 2>/dev/null)" -gt 2000 ] && { tail -1000 "$d/sync.log" > "$d/sync.log.tmp"; mv "$d/sync.log.tmp" "$d/sync.log"; }
     # The panes of its lanes, into this tree.
