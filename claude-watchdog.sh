@@ -466,6 +466,11 @@ pane_footer_busy() {
 # account's, half the time.
 daemon_pid() {
   local pid pidf
+  if [ "${MUX_OS:-Linux}" = Darwin ]; then
+    # launchd's own record of the job's process (`pid = N` while it runs).
+    pid="$(launchctl print "$(mux_launchd_domain)/$(mux_launchd_label)" 2>/dev/null | awk '$1 == "pid" && $2 == "=" {print $3; exit}')"
+    if [ "${pid:-0}" -gt 0 ] 2>/dev/null; then printf '%s' "$pid"; return 0; fi
+  fi
   pid="$(systemctl --user show -p MainPID --value "$MUX_UNIT" 2>/dev/null)"
   if [ "${pid:-0}" -gt 0 ] 2>/dev/null; then printf '%s' "$pid"; return 0; fi
   pidf="$(mux_run_dir)/muxtopus-wd$MUX_SUFFIX.pid"
@@ -617,6 +622,64 @@ UNIT_DIR="$HOME/.config/systemd/user"
 UNIT="$UNIT_DIR/claude-watchdog$MUX_SUFFIX.service"
 SELF="$(readlink -f "$0")"
 SCRIPT_DIR="$(dirname "$SELF")"
+
+# ON A MAC, a launchd agent in place of the unit (docs/mac-host.md). The same
+# promises: started at load, started again when it exits (KeepAlive; launchd
+# throttles a crash loop to one start in ten seconds, as RestartSec=10 does),
+# the default account given no CLAUDE_CONFIG_DIR. PATH is written into it
+# because launchd starts jobs with /usr/bin:/bin:/usr/sbin:/sbin, which has
+# neither Homebrew's bash nor the GNU tools profile.sh would put first -- and
+# bash itself is named, since the shebang's `env bash` would find 3.2.
+if [ "${MUX_OS:-Linux}" = Darwin ] && { [ "$MODE" = install ] || [ "$MODE" = uninstall ]; }; then
+  plist="$(mux_launchd_plist)"; dom="$(mux_launchd_domain)"; label="$(mux_launchd_label)"
+  launchctl bootout "$dom/$label" >/dev/null 2>&1
+  if [ "$MODE" = uninstall ]; then rm -f "$plist"; echo "removed $plist"; exit 0; fi
+  mkdir -p "${plist%/*}" "$STATE_DIR"
+  xml() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+  bash_bin="$(command -v bash)"; [ -x /opt/homebrew/bin/bash ] && bash_bin=/opt/homebrew/bin/bash
+  {
+    cat <<PLISTEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(xml "$bash_bin")</string>
+    <string>$(xml "$SELF")</string>
+PLISTEOF
+    [ -n "$MUX_PROFILE" ] && printf '    <string>--profile</string>\n    <string>%s</string>\n' "$(xml "$MUX_PROFILE")"
+    cat <<PLISTEOF
+    <string>--daemon</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$(xml "$PATH")</string>
+PLISTEOF
+    [ -n "$MUX_PROFILE" ] && printf '    <key>CLAUDE_CONFIG_DIR</key><string>%s</string>\n' "$(xml "$MUX_CONFIG_DIR")"
+    cat <<PLISTEOF
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$(xml "$STATE_DIR/launchd.out")</string>
+  <key>StandardErrorPath</key><string>$(xml "$STATE_DIR/launchd.out")</string>
+</dict>
+</plist>
+PLISTEOF
+  } > "$plist"
+  launchctl bootstrap "$dom" "$plist" 2>/dev/null || launchctl load -w "$plist" 2>/dev/null
+  : > "$ENABLED"
+  sleep 1
+  if daemon_pid >/dev/null; then
+    echo "installed and running: $plist ($dom, account: $MUX_LABEL)"
+    echo "armed -- press w on the dashboard to disarm"
+    exit 0
+  fi
+  echo "installed but NOT running; check: launchctl print $dom/$label" >&2
+  exit 1
+fi
 
 if [ "$MODE" = uninstall ]; then
   systemctl --user disable --now "claude-watchdog$MUX_SUFFIX.service" 2>/dev/null

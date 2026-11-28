@@ -55,6 +55,15 @@ case "${OSTYPE:-}" in
     ;;
   *) MUX_OS="${MUX_OS:-Linux}" ;;
 esac
+# THE WATCHDOG UNDER launchd (a Mac has no systemd): its job label, and the
+# domain it is loaded in -- gui/<uid> while somebody is logged in at the
+# screen, user/<uid> on a Mac only ever reached by ssh, which has no gui
+# domain to load into. claude-watchdog.sh --install writes the agent.
+mux_launchd_label() { printf 'muxtopus.claude-watchdog%s' "${MUX_SUFFIX:-}"; }
+mux_launchd_domain() {
+  if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then printf 'gui/%s' "$(id -u)"; else printf 'user/%s' "$(id -u)"; fi
+}
+mux_launchd_plist() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$(mux_launchd_label)"; }
 
 # ------------------------------------------------------------------ config
 # WHERE THE DATA LIVES is a setting, not a constant: this started life in a
