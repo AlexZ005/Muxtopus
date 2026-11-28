@@ -305,8 +305,13 @@ CLOSE_FINISHED="${WATCHDOG_CLOSE_FINISHED:-off}"
 # A key is kind:window:pane. Rewritten every pass with only the keys still
 # true, so a problem that ends is forgotten and comes back as new.
 REPORTS="$STATE_DIR/reports"
+# WHERE /proc IS. On Linux the real one. A Mac has none, so there it is a tree
+# muxproc.py writes once a pass in the same format (proc_scan; muxproc.py says
+# why files and not a second code path): every walk below reads $PROC and
+# means the same thing on both.
+if [ "${MUX_OS:-Linux}" = Darwin ]; then PROC="${MUX_PROC:-$STATE_DIR/proc}"; else PROC="${MUX_PROC:-/proc}"; fi
 # What /proc/uptime says, as a file: a test makes every process older with it.
-UPTIME_FILE="${MUX_UPTIME:-/proc/uptime}"
+UPTIME_FILE="${MUX_UPTIME:-$PROC/uptime}"
 # A HARD WIND-DOWN IS NOT A ONE-WAY DOOR. Band 2 tells a window to land its
 # step, write a handoff and STOP -- and nothing here used to start it again,
 # because the resume path fires only for a pane whose text says "hit your
@@ -333,7 +338,7 @@ SWAP_MAX_PCT="${WATCHDOG_SWAP_MAX_PCT:-80}"
 MEM_STOP_DEV="${WATCHDOG_MEM_STOP_DEV:-0}"
 # What the guard reads. A file, so a test can hand it a machine of any size;
 # nothing but the tests sets it.
-MEMINFO="${MUX_MEMINFO:-/proc/meminfo}"
+MEMINFO="${MUX_MEMINFO:-$PROC/meminfo}"
 # ITS VERDICT, rewritten every time the schedules are judged, for the
 # dashboard's badge:  epoch <TAB> avail_kb <TAB> swap_pct <TAB> ok|low|off|unknown
 #                     <TAB> since <TAB> reason
@@ -1618,8 +1623,8 @@ mem_dev_servers() {
   local d pid cmd st pg cwd
   local -a args
   local -A seen=()
-  for d in /proc/[0-9]*; do
-    pid="${d#/proc/}"
+  for d in "$PROC"/[0-9]*; do
+    pid="${d#"$PROC"/}"
     mapfile -d '' -t args < "$d/cmdline" 2>/dev/null || continue
     cmd="${args[*]}"
     case "$cmd" in
@@ -1669,7 +1674,7 @@ mem_stop_dev() {
   while IFS=$'\t' read -r sid name cwd mo pid; do
     [ -n "$sid" ] && [ -n "$cwd" ] && [ "$cwd" != - ] || continue
     start=0
-    if read -r st < "/proc/$pid/stat" 2>/dev/null; then
+    if read -r st < "$PROC/$pid/stat" 2>/dev/null; then
       st="${st##*) }"; read -r -a _f <<<"$st"; start="${_f[19]:-0}"
     fi
     # An opted-out session still OWNS its server -- it is only never told.
@@ -2387,9 +2392,12 @@ proc_scan() {
   local d pid st ppid
   local -a f
   PROC_PPID=(); PROC_KIDS=(); PROC_START=(); PROC_CMDC=()
+  # A Mac's /proc is rebuilt here, once a pass (~0.2 s for 750 processes,
+  # measured on an M-series Mac Studio): everything after this reads it.
+  [ "${MUX_OS:-Linux}" = Darwin ] && [ -z "${MUX_PROC:-}" ] && "$MUX_PYTHON" "$WD_SRC/muxproc.py" build "$PROC" 2>>"$LOG"
   read -r PROC_UP _ 2>/dev/null < "$UPTIME_FILE"; PROC_UP="${PROC_UP%%.*}"
-  for d in /proc/[0-9]*; do
-    pid="${d#/proc/}"
+  for d in "$PROC"/[0-9]*; do
+    pid="${d#"$PROC"/}"
     read -r st 2>/dev/null < "$d/stat" || continue
     st="${st##*) }"; read -r -a f <<<"$st"
     ppid="${f[1]:-0}"
@@ -2400,7 +2408,7 @@ proc_scan() {
 proc_cmd() {
   local pid="$1"; local -a a
   if [ -z "${PROC_CMDC[$pid]+x}" ]; then
-    mapfile -d '' -t a 2>/dev/null < "/proc/$pid/cmdline"
+    mapfile -d '' -t a 2>/dev/null < "$PROC/$pid/cmdline"
     PROC_CMDC[$pid]="${a[*]}"
   fi
   printf '%s' "${PROC_CMDC[$pid]}"
@@ -2521,8 +2529,8 @@ tag_servers() {
   local tsv="$1" d pid cmd cwd port list=""
   local -a a
   local -A seen=()
-  for d in /proc/[0-9]*; do
-    pid="${d#/proc/}"
+  for d in "$PROC"/[0-9]*; do
+    pid="${d#"$PROC"/}"
     mapfile -d '' -t a 2>/dev/null < "$d/cmdline" || continue
     cmd="${a[*]}"
     case "$cmd" in
@@ -4313,7 +4321,7 @@ heartbeat() {
 # right: it comes back the same way.
 snap_flags_of_pid() {
   local pid="$1" a prev="" model="" effort="" pmode=""
-  if [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ]; then
+  if [ -n "$pid" ] && [ -r "$PROC/$pid/cmdline" ]; then
     while IFS= read -r -d '' a; do
       case "$prev" in
         --model) model="$a" ;;
@@ -4326,7 +4334,7 @@ snap_flags_of_pid() {
         --permission-mode=*) pmode="${a#*=}" ;;
       esac
       prev="$a"
-    done < "/proc/$pid/cmdline"
+    done < "$PROC/$pid/cmdline"
   fi
   printf '%s\t%s\t%s' "$model" "$effort" "$pmode"
 }
@@ -5064,8 +5072,8 @@ report_add() {
 report_e2e_holders() {
   local d pid kid kc age best up hops owner c
   local -a a k
-  for d in /proc/[0-9]*; do
-    pid="${d#/proc/}"
+  for d in "$PROC"/[0-9]*; do
+    pid="${d#"$PROC"/}"
     mapfile -d '' -t a 2>/dev/null < "$d/cmdline" || continue
     [ ${#a[@]} -gt 0 ] || continue          # a kernel thread has no argv
     # `e2e-slot ...` or `bash /path/e2e-slot ...` (its shebang runs it so).
@@ -5077,7 +5085,7 @@ report_e2e_holders() {
     case "${k[0]##*/}/${k[1]:-}" in e2e-slot/*|*/e2e-slot) continue ;; esac
     best=-1
     for kid in ${PROC_KIDS[$pid]-}; do
-      mapfile -d '' -t k 2>/dev/null < "/proc/$kid/cmdline" || continue
+      mapfile -d '' -t k 2>/dev/null < "$PROC/$kid/cmdline" || continue
       kc="${k[*]}"
       [ "$kc" = "sleep 5" ] && continue
       [ "${k[0]##*/}" = flock ] && continue
@@ -5411,7 +5419,7 @@ lost_runs() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${d##*/}" "$label" "$cnt" "${when:--}" "${nud:-0}" "${last:-0}" "${cause:--}" "${cmd//$'\t'/ }" "${cwd:--}"
   done
 }
-pid_start_of() { local s; read -r s 2>/dev/null < "/proc/$1/stat" || return 0; s="${s##*) }"; set -- $s; printf '%s' "${20:-}"; }
+pid_start_of() { local s; read -r s 2>/dev/null < "$PROC/$1/stat" || return 0; s="${s##*) }"; set -- $s; printf '%s' "${20:-}"; }
 
 # What a lost run is called: an e2e job when it ran one.
 lost_what() { case "$1" in *e2e*) printf 'e2e job' ;; *) printf 'job' ;; esac; }
