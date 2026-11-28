@@ -2456,7 +2456,7 @@ proc_scan() {
   local -a f
   PROC_PPID=(); PROC_KIDS=(); PROC_START=(); PROC_CMDC=()
   # A Mac's /proc is rebuilt here, once a pass (~0.2 s for 750 processes,
-  # measured on an M-series Mac Studio): everything after this reads it.
+  # measured on an Apple-silicon Mac): everything after this reads it.
   [ "${MUX_OS:-Linux}" = Darwin ] && [ -z "${MUX_PROC:-}" ] && "$MUX_PYTHON" "$WD_SRC/muxproc.py" build "$PROC" 2>>"$LOG"
   read -r PROC_UP _ 2>/dev/null < "$UPTIME_FILE"; PROC_UP="${PROC_UP%%.*}"
   for d in "$PROC"/[0-9]*; do
@@ -5883,7 +5883,7 @@ host_sh() {
 }
 
 # --health's SECOND LINE for a lane host, asked of it live (one ssh call):
-#   #   mac1: up, Darwin arm64, 240 of 256 GB free, lanes 1 of 4 in use; bash 5.3.20 tmux 3.8 ...
+#   #   mac1: up, Darwin arm64, 58 of 64 GB free, lanes 1 of 4 in use; bash 5.3.20 tmux 3.8 ...
 # The command is POSIX sh, because a Mac runs it in zsh, and it reads memory
 # the way that machine can: MemAvailable on Linux, free + inactive +
 # speculative pages on a Mac (muxproc.py says why those three). A tool it

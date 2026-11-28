@@ -40,9 +40,9 @@ ok(muxproc.etime_seconds("02-03:04:05") == 2 * 86400 + 3 * 3600 + 4 * 60 + 5, "e
 rows = muxproc.parse_ps((FIX / "ps.txt").read_text())
 ok(len(rows) == 6, "ps: six processes")
 ok(rows[1][4].startswith("/System/Library/CoreServices/Google Chrome Helper"), "ps: an argv with spaces stays whole")
-mi = muxproc.parse_meminfo((FIX / "vm_stat.txt").read_text(), "274877906944", (FIX / "swapusage.txt").read_text())
-ok(mi["MemTotal"] == 268435456, "meminfo: MemTotal from hw.memsize")
-ok(mi["MemAvailable"] == (13664652 + 1424761 + 134090) * 16384 // 1024, "meminfo: free+inactive+speculative, 16 KiB pages")
+mi = muxproc.parse_meminfo((FIX / "vm_stat.txt").read_text(), "68719476736", (FIX / "swapusage.txt").read_text())
+ok(mi["MemTotal"] == 67108864, "meminfo: MemTotal from hw.memsize")
+ok(mi["MemAvailable"] == (3664652 + 1424761 + 134090) * 16384 // 1024, "meminfo: free+inactive+speculative, 16 KiB pages")
 ok(mi["SwapTotal"] == 2048 * 1024 and mi["SwapFree"] == 1536 * 1024, "meminfo: swap from vm.swapusage")
 ok(muxproc.parse_meminfo("", "0", "")["SwapTotal"] == 0, "meminfo: nothing readable is zero, not a crash")
 

@@ -45,7 +45,7 @@ On the handing machine, add the `[mac1]` section to `hosts.conf`. `claude-watchd
 
 ```
 # host=mac1 lanes=2 sessions=1 status=20s old
-#   mac1: up, Darwin arm64, 231 of 256 GB free, lanes 1 of 2 in use; bash 5.3.20 tmux 3.8 node 26.13.1 claude 2.1.332 git 2.54.0 rsync 3.5.2 flock 0.4.0 python3 3.9.6
+#   mac1: up, Darwin arm64, 58 of 64 GB free, lanes 1 of 2 in use; bash 5.3.20 tmux 3.8 node 26.13.1 claude 2.1.332 git 2.54.0 rsync 3.5.2 flock 0.4.0 python3 3.9.6
 ```
 
 Each lane host gets that line, a pc host too: whether it answers, its OS and arch, free memory, lanes in use, and the tools the lanes need. A missing tool reads `-`.
