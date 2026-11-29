@@ -2227,7 +2227,7 @@ budget_publish() {
     printf 'session_est_src\t%s\n' "$BG_EST_SRC"
     printf 'blind\t%s\n' "$BG_BLIND"
     # "none" when the account has no 5-hour limit (usage_no_session); the
-    # dashboard's budget view and the Deck push read it from here.
+    # dashboard's budget view, and anything that forwards this file, read it here.
     printf 'session_limit\t%s\n' "$([ "${BG_NO_SESSION:-0}" = 1 ] && echo none || echo 5h)"
     printf 'session_reset_at\t%s\n' "$BG_RESET_AT"
     printf 'rate_pct_h\t%s\n' "$BG_RATE"
