@@ -58,6 +58,24 @@ usage 3 10 10; pass
 check "reset: one \"cleared\"" grep -q "cleared: limit hit: session budget" <<<"$(since "$n")"
 check "exactly one" [ "$(msgs)" = $(( n + 2 )) ]
 
+echo "== limits: an account that loses its 5-hour limit"
+# claude-usage.sh's cache for a /usage panel with no session block.
+usage_none() {
+  { printf 'at\t%s\n' "$(date +%s)"
+    printf 'session_pct\t\nsession_reset\t\nsession_reset_at\t\n'
+    printf 'week_pct\t10\nweek_reset\tSep 25, 09:00\n'
+    printf 'model\tFable\nmodel_pct\t\naccount\tpersonal\nmodel_reset\t\nsession_limit\tnone\nother_limits\thidden\n'
+  } > "$ST/usage.tsv"
+}
+usage 100 10 10; n="$(msgs)"; pass
+check "session at 100%: told" grep -q "limit hit: session budget" <<<"$(since "$n")"
+usage_none; pass
+check "no 5-hour limit now: the session key ends, \"cleared\" once" grep -q "cleared: limit hit: session budget" <<<"$(since "$n")"
+m="$(msgs)"; pass; pass
+check "..and nothing more while it has none" [ "$(msgs)" = "$m" ]
+usage 3 10 10; pass
+check "the limit back at 3%: nothing (under the soft band)" [ "$(msgs)" = "$m" ]
+
 echo "== limits: the model's week, and LIMIT off"
 setkey MUXTOPUS_NOTIFY_LIMIT off
 usage 3 10 100; n="$(msgs)"; pass

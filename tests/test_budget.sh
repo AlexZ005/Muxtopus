@@ -197,6 +197,38 @@ check "ten minutes on, the next wave starts" bash -c "grep -q '^status: launched
 unkey WATCHDOG_BUDGET_WAVE
 reset_sandbox
 
+echo "== no 5-hour limit (session_limit none): the session holds nothing, the week still does"
+# usage_none AGE_MIN WEEK_PCT [WEEK_RESET_IN_H] -- the cache claude-usage.sh
+# writes for a /usage panel that has the week block and no session block.
+usage_none() {
+  local wr=$(( NOW + ${3:-144} * 3600 ))
+  printf 'at\t%s\nsession_pct\t\nsession_reset\t\nsession_reset_at\t\nweek_pct\t%s\nweek_reset\t%s\nmodel\tFable\nmodel_pct\t\nmodel_reset\t\naccount\tpersonal\nsession_limit\tnone\nother_limits\thidden\n' \
+    $(( NOW - $1 * 60 )) "$2" "$(date -d "@$wr" '+%b %d, %H:%M')" > "$ST/usage.tsv"
+}
+setkey WATCHDOG_BUDGET_LANES 9
+usage 5 1; pass
+check "an account with the limit says 5h in the budget file" [ "$(bval session_limit)" = 5h ]
+usage_none 1 10
+entry nsreset p1 reset; entry nslow p2; pass
+check "an at: reset entry is due: there is no reset to wait for" launched nsreset
+check "..and says why" grep -q "no 5-hour limit, so there is no session reset to wait for" <<<"$(why nsreset)"
+check "a p2 entry is not held by a session line" launched nslow
+check "the budget file: session_limit none" [ "$(bval session_limit)" = none ]
+check "..not blind" [ -z "$(bval blind)" ]
+check "..no session estimate" [ -z "$(bval session_est)" ]
+check "--budget says so" grep -q "no 5-hour limit on this account -- only the cap, the waves and the week hold" <<<"$("$W" --budget)"
+rm -f "$SC"/*.md
+usage_none 400 10; entry nsstale p1 reset; pass
+check "a stale reading is not STALLED either" [ "$(verdict nsstale)" != stalled ]
+check "..it launches" launched nsstale
+reset_sandbox
+usage_none 1 100 1; entry nsspent release reset; pass
+check "a week at 100% still holds it" grep -q "the week is at its limit (100%)" <<<"$(why nsspent)"
+usage_none 1 40 144; entry nspace p2; pass
+check "the week's pace still holds a p2 (40% a day in)" [ "$(verdict nspace)" = held ]
+unkey WATCHDOG_BUDGET_LANES
+reset_sandbox
+
 echo "== WATCHDOG_BUDGET=off: nothing is held"
 setkey WATCHDOG_BUDGET off; setkey WATCHDOG_BUDGET_LANES 1
 usage 99 1 100; working 2; entry free p2; pass

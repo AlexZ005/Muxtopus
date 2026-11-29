@@ -198,7 +198,12 @@ def summary(b: dict[str, str], now: float | None = None) -> list[Text]:
     t = Text()
     t.append("Session ", style=DIM)
     est = _int(b.get("session_est", ""))
-    if est is None:
+    if b.get("session_limit") == "none":
+        # The account has no 5-hour limit: nothing to estimate, and nothing
+        # wrong -- so not "blind", which is yellow and means a missing reading.
+        t.append("5-hour: no limit", style=GREEN)
+        t.append(" -- this account has none; the cap, the waves and the week hold", style=DIM)
+    elif est is None:
         t.append("blind", style=YELLOW)
         t.append(" -- %s; only the cap and the waves hold" % b.get("blind", "no reading"), style=DIM)
     else:

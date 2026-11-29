@@ -829,6 +829,8 @@ limit_scan() {
   # Lifted early? A reading from AFTER the stop, with room in it again.
   at="$(usage_val at)"; sp="$(usage_val session_pct)"; wp="$(usage_val week_pct)"; mp="$(usage_val model_pct)"
   sp="${sp%%.*}"; wp="${wp%%.*}"; mp="${mp%%.*}"
+  # No 5-hour limit: the session cannot be what still holds it.
+  usage_no_session && sp=0
   if [ -n "$tat" ] && [ "${at:-0}" -gt "$tat" ] 2>/dev/null \
      && [ "${sp:-100}" -lt 100 ] 2>/dev/null && [ "${wp:-100}" -lt 100 ] 2>/dev/null \
      && { [ "$LIM_KIND" != model ] || [ "${mp:-100}" -lt 100 ] 2>/dev/null; }; then
@@ -1034,6 +1036,18 @@ said_whole() {
 # already keeps it warm on its own hourly clock.
 usage_val() {
   awk -F'\t' -v k="$1" '$1==k{print $2; exit}' "$USAGE" 2>/dev/null
+}
+
+# DOES THIS ACCOUNT HAVE A 5-HOUR LIMIT AT ALL? claude-usage.sh writes
+# `session_limit none` when /usage shows the week block and no session block
+# -- a normal, lasting state for some accounts, judged afresh on every read.
+# Then session_pct and session_reset_at are EMPTY, and every reader that would
+# have called an empty reading "blind" or "unknown" (and held, waited or said
+# STALLED on it) asks this first: there is no session budget to guard, and
+# the week governs alone. Anything else, including a cache older than the
+# field, is an account with the limit, read exactly as before.
+usage_no_session() {
+  [ "$(usage_val session_limit)" = none ]
 }
 
 # Which band a session is in: 0 none, 1 soft, 2 hard.
@@ -1299,6 +1313,16 @@ sched_due() {
   local at="$1" now="$2" e sp age hhmm
   SCHED_WHY_TXT=""; SCHED_WANT_PROBE=0
   if [ "$at" = reset ]; then
+    # NO 5-HOUR LIMIT, NO 5-HOUR WINDOW TO WAIT FOR. Both gates are about a
+    # session budget this account does not have: gate 1 would read an empty
+    # session_pct as blind and gate 2 has no session_reset_at, which is
+    # exactly the STALLED case below -- an entry nothing could ever make due.
+    # The budget is as fresh as it will ever be, so it is due now; a spent
+    # week still holds it at budget_gate, as it holds every other start.
+    if usage_no_session; then
+      SCHED_WHY_TXT="due: this account has no 5-hour limit, so there is no session reset to wait for (read $(usage_age_min)m ago)"
+      return 0
+    fi
     sp="$(usage_val session_pct)"; sp="${sp%%.*}"
     e="$(usage_val session_reset_at)"
     age="$(usage_age_min)"
@@ -2026,7 +2050,13 @@ budget_check() {
   case "$at" in ''|*[!0-9]*) at="" ;; esac
   case "$e" in ''|*[!0-9]*) e="" ;; esac
   BG_RESET_AT="$e"
-  if [ -z "$sp" ] || [ -z "$at" ]; then
+  BG_NO_SESSION=0
+  if usage_no_session; then
+    # Not blind: there is nothing to estimate. BG_EST stays empty, so
+    # budget_gate skips the session line and the checkpoint test, and the
+    # cap, the waves and the week hold exactly as they do today.
+    BG_NO_SESSION=1
+  elif [ -z "$sp" ] || [ -z "$at" ]; then
     BG_BLIND="no session reading in $USAGE"
   else
     age=$(( (now - at) / 60 ))
@@ -2040,6 +2070,7 @@ budget_check() {
     BG_RATE="$BG_OBS_RATE"; BG_RATE_SRC="observed between the last two readings"
   fi
   [ -z "$BG_BLIND" ] || return 0
+  [ "$BG_NO_SESSION" = 0 ] || return 0
   if [ -n "$e" ] && [ "$now" -ge "$e" ] && [ "$at" -lt "$e" ]; then
     # The window has reset since the reading: it starts again from nothing.
     # The next reading (asked for every WATCHDOG_BUDGET_PROBE_MIN while
@@ -2195,6 +2226,9 @@ budget_publish() {
     printf 'session_est\t%s\n' "$BG_EST"
     printf 'session_est_src\t%s\n' "$BG_EST_SRC"
     printf 'blind\t%s\n' "$BG_BLIND"
+    # "none" when the account has no 5-hour limit (usage_no_session); the
+    # dashboard's budget view, and anything that forwards this file, read it here.
+    printf 'session_limit\t%s\n' "$([ "${BG_NO_SESSION:-0}" = 1 ] && echo none || echo 5h)"
     printf 'session_reset_at\t%s\n' "$BG_RESET_AT"
     printf 'rate_pct_h\t%s\n' "$BG_RATE"
     printf 'rate_src\t%s\n' "$BG_RATE_SRC"
@@ -4956,6 +4990,14 @@ notify_limits() {
     esac
     pct="${pct%%.*}"; case "$pct" in ''|*[!0-9]*) pct="" ;; esac
     band=0
+    # No 5-hour limit: a session band cannot exist, so a fresh reading ENDS
+    # any session key (one "cleared" if one was said) instead of keeping it
+    # alive as "not looked at". The 5-hour limit going or coming is told by
+    # claude-usage.sh itself, once.
+    if [ "$b" = session ] && [ -z "${NOTIFY_BANNER[$b]+x}" ] && [ "$fresh" = 1 ] \
+       && usage_no_session; then
+      continue
+    fi
     if [ -n "${NOTIFY_BANNER[$b]+x}" ]; then
       band=3; [ -n "${NOTIFY_BANNER[$b]}" ] && reset="${NOTIFY_BANNER[$b]}"
     elif [ "$fresh" = 1 ] && [ -n "$pct" ]; then
@@ -6646,6 +6688,8 @@ if [ "$MODE" = budget ]; then
     else
       printf '%-16s lasts to the reset at %s%%/h (%s)\n' projected "$BG_RATE" "$BG_RATE_SRC"
     fi
+  elif [ "${BG_NO_SESSION:-0}" = 1 ]; then
+    printf '%-16s no 5-hour limit on this account -- only the cap, the waves and the week hold\n' session
   else
     printf '%-16s blind: %s -- only the cap and the waves hold\n' session "$BG_BLIND"
   fi

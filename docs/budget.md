@@ -40,6 +40,8 @@ The second rate reacts the moment more windows start, before any reading can. It
 
 If the reset has passed since the reading, the estimate starts again from zero at the reset. A reading older than `WATCHDOG_USAGE_STALE` is **blind**. A blind guard draws no line and holds on the cap and the waves only, and it says so.
 
+An account with **no 5-hour limit** (`session_limit none`, see [the usage probe](watchdog.md#the-usage-probe)) is not blind: there is simply no session budget. The verdict file says `session_limit none` with an empty `session_est`, `--budget` prints `no 5-hour limit on this account -- only the cap, the waves and the week hold`, and the week's limit and pace hold launches exactly as they do on any account. On an account with the limit the file says `session_limit 5h` and nothing else changes.
+
 The same estimate drives the [wind-down](watchdog.md#session-monitoring-the-wind-down-bands) bands while the guard is on.
 
 ## Priority classes

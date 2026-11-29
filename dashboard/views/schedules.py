@@ -972,7 +972,11 @@ class ScheduleView(View):
             else:
                 stx = Text("pending", style=GREEN)
             when_for = r["at"] or "?"
-            if r["at"] == "reset" and reset_txt:
+            if r["at"] == "reset" and u.get("session_limit") == "none":
+                # No 5-hour limit, so no reset to name: the watchdog treats
+                # such an entry as due now (sched_due).
+                when_for = "reset (no 5-hour limit)"
+            elif r["at"] == "reset" and reset_txt:
                 when_for = "reset (%s)" % reset_txt
             title = r["title"] or r["file"].stem
             if r["bad"]:
