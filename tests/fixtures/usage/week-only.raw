@@ -1,0 +1,33 @@
+
+▎ Using Opus 5.5 (from .claude/settings.json) · /model
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage   Stats
+
+  Current week (all models)
+  ██████▌                                            13% used
+  Resets Dec 5, 4pm (Etc/UTC)
+
+  Other limits and usage credits aren't shown for this sign-in.
+  To see your usage, open https://claude.ai/settings/usage
+
+  What's contributing to your usage?
+  Approximate · sessions on this computer only
+
+  Last 24h · shares overlap
+
+  82%  Start fresh when you switch tasks · run /clear
+  42%  Run fewer sessions at once · up to 9 at once
+  22%  Review sessions active over many hours · whole sessions with requests in 8
+       or more separate hours
+  21%  See what fills your context · run /context
+
+  Skills, subagents, plugins, and MCP servers
+  No attribution data yet
+  Attribution builds up as you use Claude
+
+  Session
+  Estimated cost:         $0.0000
+  Total duration (API):   0s
+  Total duration (wall):  2s
+  Total code changes:     0 lines added, 0 lines removed
+  Usage:                  0 input, 0 output, 0 cache read, 0 cache write

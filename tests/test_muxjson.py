@@ -193,13 +193,15 @@ same("map/join over an empty list",
 same("length of an array", ["-r", ".forks | length"], FORKS)
 same("max of a list", ["-r", "[.forks | .[] | .id] | max"], FORKS)
 
-print("== building JSON (claude-usage.sh:401, --json)")
+print("== building JSON (claude-usage.sh --json)")
 same("the --json object, built with -n and --arg",
      ["-c", "-n", "--arg", "sp", "42", "--arg", "sr", "18:40",
       "--arg", "wp", "7", "--arg", "wr", "Sep 28", "--arg", "m", "opus",
-      "--arg", "mp", "12", "--arg", "age", "3",
+      "--arg", "mp", "12", "--arg", "sl", "none", "--arg", "ol", "hidden",
+      "--arg", "age", "3",
       "{session:{pct:$sp,resets:$sr},week:{pct:$wp,resets:$wr},"
-      "model:{name:$m,pct:$mp},age_minutes:($age|tonumber)}"], "")
+      "model:{name:$m,pct:$mp},session_limit:$sl,other_limits:$ol,"
+      "age_minutes:($age|tonumber)}"], "")
 same("to_entries over an object", ["-c", ".projects | to_entries"], CLAUDE_JSON)
 
 print("== the optional steps, .[]? and .name?")

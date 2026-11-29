@@ -12,6 +12,7 @@
 #
 #   claude-usage.sh --session-pct      42          (bare values, for scripts)
 #   claude-usage.sh --session-reset    18:40
+#   claude-usage.sh --session-limit    5h | none   (none: no 5-hour limit)
 #   claude-usage.sh --week-pct         61
 #   claude-usage.sh --week-reset       Sep 08, 09:00
 #   claude-usage.sh --model-pct        55
@@ -225,7 +226,16 @@ scrape() {
     # Specifically the PANEL heading. A looser test matches the startup banner
     # ("You've used 94% of your session limit"), which is on screen before
     # /usage has rendered anything, so the capture would fire far too early.
-    if grep -q 'Current session' <<<"$txt"; then
+    #
+    # EITHER HEADING, because the session block is not always there. Some
+    # accounts no longer have a 5-hour limit at all, and their panel opens on
+    # "Current week (all models)". Waiting for 'Current session' alone turned
+    # that normal account state into a failed read every two minutes: MEASURED,
+    # every read on one account failed for 30 hours ("no usage panel
+    # appeared") while the cache went on showing a day-old 100% week to the
+    # watchdog's gates. The session block, when it exists, is drawn first, so
+    # this matches no earlier for an account that still has one.
+    if grep -qE 'Current session|Current week \(' <<<"$txt"; then
       seen=1
       # one more beat so a half-drawn panel is not what gets parsed
       sleep 1.5
@@ -252,8 +262,22 @@ scrape() {
 #     Current week (Fable)              "Current week (" that follows it
 #
 # Colour codes are stripped first: capture-pane -p emits them.
+#
+# NO SESSION BLOCK IS A READING, NOT A GAP. Some accounts have no 5-hour limit
+# any more (the owner's, from late November; other accounts still have one,
+# and an account can gain it back). Their panel is the week block alone, and
+# usually the line "Other limits and usage credits aren't shown for this
+# sign-in." So the cache records the limit itself, judged afresh on EVERY read:
+#
+#     session_limit   5h     the panel has a "Current session" heading
+#                     none   it has a week block and no session heading
+#     other_limits    hidden the "aren't shown for this sign-in" line is there
+#
+# With `none` the session fields are EMPTY, never 0: 0% is a real reading of a
+# 5-hour window, and every consumer treats 0 as "fresh budget, start work" and
+# would then wait for a reset that does not exist.
 parse() {
-  local plain kv sp sr wp wr mp mn mr
+  local plain kv sp sr wp wr mp mn mr lim oth
   plain="$(sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' "$RAW")"
 
   kv="$(awk '
@@ -276,11 +300,20 @@ parse() {
   wp="$(fld week_pct)";     wr="$(fld week_reset)"
   mp="$(fld model_pct)";    mn="$(fld model_name)"
   mr="$(fld model_reset)"
+  lim=""
+  if grep -q 'Current session' <<<"$plain"; then lim=5h
+  elif [ -n "${wp:-}" ]; then lim=none
+  fi
+  oth=shown
+  grep -qi "limits.*aren't shown\|limits.*are not shown" <<<"$plain" && oth=hidden
 
   # Read the PREVIOUS reading before overwriting it: an early reset is only
-  # visible as a change between two readings.
-  local prev_pct prev_at prev_due now
+  # visible as a change between two readings, and so is a limit that came or
+  # went. A cache written before session_limit existed always had the block.
+  local prev_pct prev_at prev_due prev_lim now
   prev_pct="$(get session_pct)"; prev_due="$(get session_reset_at)"
+  prev_lim="$(get session_limit)"
+  [ -z "$prev_lim" ] && [ -n "$prev_pct" ] && prev_lim=5h
   now="$(date +%s)"
 
   local due=""
@@ -309,15 +342,45 @@ parse() {
     # watchdog's limit alert names it ("Fable week, resets Sep 22, 09:00").
     printf 'model_reset\t%s\n'      "$(todate "${mr:-}")"
     printf 'account\t%s\n'          "$MUX_LABEL"
+    printf 'session_limit\t%s\n'    "$lim"
+    printf 'other_limits\t%s\n'     "$oth"
   } > "$CACHE.tmp" && mv "$CACHE.tmp" "$CACHE"
   rm -f "$FAIL"
 
   check_early_reset "${prev_pct:-}" "${prev_due:-}" "${sp:-}" "$now"
 
-  printf '%s\tsession=%s%%\tresets=%s\tweek=%s%%\tresets=%s\t%s=%s%%\n' \
-    "$(date '+%Y-%m-%d %H:%M:%S')" "${sp:-?}" "$(to24 "${sr:-}")" \
+  # The session column says `none` rather than `?%` for an account without the
+  # limit, so the log never reads like a run of failed parses.
+  local sess="${sp:-?}%"
+  [ "$lim" = none ] && sess=none
+  printf '%s\tsession=%s\tresets=%s\tweek=%s%%\tresets=%s\t%s=%s%%\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" "$sess" "$(to24 "${sr:-}")" \
     "${wp:-?}" "$(todate "${wr:-}")" "${mn:-$MODEL_KEY}" "${mp:-?}" >> "$LOG"
+  check_limit_change "${prev_lim:-}" "$lim"
   return 0
+}
+
+# THE 5-HOUR LIMIT CAME OR WENT. Said ONCE, at the read that saw the change:
+# the cache then holds the new state, so the next read compares equal. A first
+# read ever (no previous state) is not a change, and neither is a read that
+# could not tell (empty). It is a normal account state either way, so this is
+# a note in the log and one line to the phone -- never usage.fail.
+check_limit_change() {
+  local was="$1" is="$2" title body
+  [ -n "$was" ] && [ -n "$is" ] && [ "$was" != "$is" ] || return 0
+  if [ "$is" = none ]; then
+    printf '%s\tLIMIT CHANGE: %s has no 5-hour limit now (only the weekly one)\n' \
+      "$(date '+%Y-%m-%d %H:%M:%S')" "$MUX_LABEL" >> "$LOG"
+    title="5-hour limit gone: $MUX_LABEL"
+    body="/usage no longer shows a 5-hour (session) limit for $MUX_LABEL. Only the weekly limit applies; the watchdog no longer holds or winds down work on the session budget."
+  else
+    printf '%s\tLIMIT CHANGE: %s has a 5-hour limit again\n' \
+      "$(date '+%Y-%m-%d %H:%M:%S')" "$MUX_LABEL" >> "$LOG"
+    title="5-hour limit back: $MUX_LABEL"
+    body="/usage shows a 5-hour (session) limit for $MUX_LABEL again. The watchdog gates on it as before."
+  fi
+  [ "${MUXTOPUS_NOTIFY_LIMIT:-on}" = off ] && return 0
+  "$(dirname "$(readlink -f "$0")")/claude-notify.sh" "$title" "$body" >/dev/null 2>&1 &
 }
 
 # A budget that empties BEFORE the clock said it would. Worth noticing because
@@ -374,7 +437,11 @@ show_lines() {
     echo "$(cap "$MODEL_KEY") - no data."
     return 1
   fi
-  printf 'Session - %s%% Used. Resets %s\n' "$(get session_pct)" "$(get session_reset)"
+  if [ "$(get session_limit)" = none ]; then
+    echo "Session - no 5-hour limit on this account."
+  else
+    printf 'Session - %s%% Used. Resets %s\n' "$(get session_pct)" "$(get session_reset)"
+  fi
   printf 'Week - %s%% Used. Reset %s\n'     "$(get week_pct)"    "$(get week_reset)"
   printf '%s - %s%% Used. (Last refresh: %s)\n' \
     "$(cap "$(get model)")" "$(get model_pct)" "$(date -d "@$(get at)" +%H:%M)"
@@ -394,26 +461,39 @@ case "${1:-}" in
                      scrape >/dev/null 2>&1
                    fi
                    show_lines ;;
-  --brief)         printf 'session %s%% (resets %s) · week %s%% (resets %s) · %s %s%% · read %sm ago\n' \
-                     "$(get session_pct)" "$(get session_reset)" \
-                     "$(get week_pct)" "$(get week_reset)" \
-                     "$(get model)" "$(get model_pct)" "$(age_minutes)" ;;
+  --brief)         if [ "$(get session_limit)" = none ]; then
+                     # No model part: an account without the 5-hour limit
+                     # showed none, and "opus %" with nothing after it would
+                     # read like a failed parse.
+                     m=""; [ -n "$(get model_pct)" ] && m=" · $(get model) $(get model_pct)%"
+                     printf '5-hour: no limit · week %s%% (resets %s)%s · read %sm ago\n' \
+                       "$(get week_pct)" "$(get week_reset)" "$m" "$(age_minutes)"
+                   else
+                     printf 'session %s%% (resets %s) · week %s%% (resets %s) · %s %s%% · read %sm ago\n' \
+                       "$(get session_pct)" "$(get session_reset)" \
+                       "$(get week_pct)" "$(get week_reset)" \
+                       "$(get model)" "$(get model_pct)" "$(age_minutes)"
+                   fi ;;
+  # session_limit is "5h", "none", or "" for a cache older than the field.
   --json)          mux_json -n --arg sp "$(get session_pct)" --arg sr "$(get session_reset)" \
                         --arg wp "$(get week_pct)"    --arg wr "$(get week_reset)" \
                         --arg m  "$(get model)"       --arg mp "$(get model_pct)" \
+                        --arg sl "$(get session_limit)" --arg ol "$(get other_limits)" \
                         --arg age "$(age_minutes)" \
                      '{session:{pct:$sp,resets:$sr},week:{pct:$wp,resets:$wr},
-                       model:{name:$m,pct:$mp},age_minutes:($age|tonumber)}' ;;
+                       model:{name:$m,pct:$mp},session_limit:$sl,other_limits:$ol,
+                       age_minutes:($age|tonumber)}' ;;
   --raw)           cat "$RAW" 2>/dev/null ;;
   --session-pct)   get session_pct ;;
   --session-reset) get session_reset ;;
+  --session-limit) get session_limit ;;
   --week-pct)      get week_pct ;;
   --week-reset)    get week_reset ;;
   --model-pct)     get model_pct ;;
   --model)         get model ;;
   --age)           age_minutes; echo ;;
   --parse)         parse ;;          # re-parse the last capture after a tweak
-  -h|--help)       sed -n '2,28p' "$0" ;;
+  -h|--help)       sed -n '2,29p' "$0" ;;
   "")              show_lines ;;
   *) echo "unknown option: $1" >&2; exit 2 ;;
 esac
