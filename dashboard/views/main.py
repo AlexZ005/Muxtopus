@@ -104,11 +104,29 @@ def usage_rows() -> list[Text]:
     except (ValueError, KeyError):
         seen = "?"
     model = (u.get("model") or "model").capitalize()
-    last = row(model, "model_pct", "", f" · read {seen}")
+    # NO 5-HOUR LIMIT (claude-usage.sh's session_limit none) is an account
+    # state, not a missing number, so it is said in words: "Session ?%" would
+    # read as a failed parse and "0%" as a fresh budget. The panel of such an
+    # account usually hides the model's week too ("Other limits ... aren't
+    # shown for this sign-in"), and that is said rather than shown as "?%".
+    # An account with the limit gets exactly the three rows it always had.
+    no_session = u.get("session_limit") == "none"
+    if no_session and not u.get("model_pct") and u.get("other_limits") == "hidden":
+        last = Text()
+        last.append("other limits not shown", style=DIM)
+        last.append(f" · read {seen}", style=DIM)
+    else:
+        last = row(model, "model_pct", "", f" · read {seen}")
     if failed:
         last.append(" · stale", style=YELLOW)
+    if no_session:
+        first = Text()
+        first.append("5-hour: ", style=DIM)
+        first.append("no limit", style=GREEN)
+    else:
+        first = row("Session", "session_pct", "session_reset")
     return [
-        row("Session", "session_pct", "session_reset"),
+        first,
         row("Week", "week_pct", "week_reset"),
         last,
     ]
@@ -438,7 +456,11 @@ class MainView(View):
         if not self.cursor:
             return "no session selected"
         u = usage_limits()
-        reset = u.get("session_reset") or "the top of the hour"
+        # An account without a 5-hour limit has only the week's reset to name.
+        if u.get("session_limit") == "none":
+            reset = u.get("week_reset") or "the end of the week"
+        else:
+            reset = u.get("session_reset") or "the top of the hour"
         win = self.windows.get(self.cursor, "this lane")
         msg = ("Budget checkpoint: land the step you are on now and commit it, then "
                "write a handoff to %s/STATUS-%s.md saying what is done, what is next "

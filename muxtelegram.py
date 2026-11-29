@@ -687,8 +687,15 @@ def status_text(profile: str) -> tuple[str, dict]:
         reset = u.get("session_reset_at", "")
         at = time.strftime("%H:%M", time.localtime(int(reset))) if reset.isdigit() else u.get("session_reset", "?")
         age = human_age(time.time() - int(u["at"])) + " ago" if u.get("at", "").isdigit() else "?"
-        lines.append("budget: session %s%% · week %s%% · resets %s (read %s)"
-                     % (u.get("session_pct", "?"), u.get("week_pct", "?"), at, age))
+        if u.get("session_limit") == "none":
+            # No 5-hour limit on this account (claude-usage.sh): say so, and
+            # name the week's reset, the only one there is. An account with
+            # the limit keeps the line every phone already knows.
+            lines.append("budget: 5-hour: no limit · week %s%% · resets %s (read %s)"
+                         % (u.get("week_pct", "?"), u.get("week_reset", "?"), age))
+        else:
+            lines.append("budget: session %s%% · week %s%% · resets %s (read %s)"
+                         % (u.get("session_pct", "?"), u.get("week_pct", "?"), at, age))
     lines.append("schedule: %d pending · %d blocked · %d stalled" % (c["pending"], c["blocked"], c["stalled"])
                  # Only when there is one: the line every test and every
                  # phone already knows stays the same on a healthy machine.

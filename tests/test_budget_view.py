@@ -101,6 +101,15 @@ verdict(session_est="", blind="the 95% reading is 300m old, past WATCHDOG_USAGE_
 s = text(bv.summary(bv.read_budget(), NOW))
 ok("blind -- the 95% reading is 300m old" in s and "only the cap and the waves hold" in s,
    "blind: says so, and what still holds")
+verdict(session_est="", blind="", session_limit="none", session_reset_at="", exhaust_at="")
+s = text(bv.summary(bv.read_budget(), NOW))
+ok("5-hour: no limit -- this account has none; the cap, the waves and the week hold" in s,
+   "no 5-hour limit: said in words, not 'blind'")
+ok("blind" not in s and "~" not in s.split("Week")[0], "..with no estimate and no blind")
+ok("135% effective" in s, "..and the week exactly as before")
+verdict(session_limit="5h")
+ok("~42% (read 41% 3m ago" in text(bv.summary(bv.read_budget(), NOW)),
+   "session_limit 5h: the estimate as before")
 verdict(at=str(int(NOW - 600)))
 ok("judged 10m ago -- the watchdog is not judging" in text(bv.summary(bv.read_budget(), NOW)),
    "an old verdict is said to be old")
