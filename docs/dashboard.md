@@ -132,6 +132,12 @@ claude-usage.sh --ensure 15     refresh only if older than 15 minutes
 
 Every reading is appended to `usage.log` with a timestamp. If a limit ever empties *before* the time it promised, that is the one good surprise here, so it is announced loudly and sent to your phone.
 
+**No 5-hour limit is an account state, not a failed read.** Some accounts no longer have a 5-hour (session) limit: their `/usage` panel shows only the week, often with "Other limits and usage credits aren't shown for this sign-in". The first row then reads `5-hour: no limit` (never `0%`, which is a real reading of a fresh window), the week row is as before, and the third row reads `other limits not shown` when the model's week is hidden too. It is judged afresh on every read and per account, so an account that gains the limit back draws `Session NN%` again on the next read. The change either way is written to `usage.log` once (`LIMIT CHANGE: ...`) and sent to your phone once (`5-hour limit gone: <account>` / `5-hour limit back: <account>`, behind `MUXTOPUS_NOTIFY_LIMIT`). An account that still has the limit sees exactly what it always saw.
+
+`claude-usage.sh --session-limit` prints `5h` or `none`; `--json` carries `"session_limit"` (`"5h"`, `"none"`, or `""` for a cache written before the field existed) and `"other_limits"` (`"shown"` / `"hidden"`); `--brief` starts `5-hour: no limit · week NN% ...`. In `usage.tsv` the keys are `session_limit` and `other_limits`, and with `none` the `session_pct`, `session_reset` and `session_reset_at` fields are empty.
+
+The budget view (`b`) says `5-hour: no limit` on its Session line instead of an estimate: the cap, the waves and the week still hold launches; the session line and the checkpoint test have nothing to judge.
+
 ## The window tree
 
 **tmux has no window hierarchy.** Its windows are a flat, indexed list per session — there is no parent to set and nothing to collapse. So the tree is *data* the scheduler keeps (`tree.tsv`: slug, parent, window id, pane id, launched-at) and the dashboard is the *view*.

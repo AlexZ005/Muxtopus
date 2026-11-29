@@ -91,6 +91,8 @@ An entry fires on whichever comes first:
 1. **the budget reads fresh** — `session_pct <= 10`. A rolling five-hour window that has just rolled has no reset time at all, so a barely-touched budget is due on its own.
 2. **the window rolled over** — `now >= session_reset_at + 20s`, whatever the budget then reads.
 
+On an account with **no 5-hour limit** (`session_limit none` in `usage.tsv`, see [the dashboard's usage limits](dashboard.md#usage-limits-top-right)) neither gate has anything to read, and there is no reset to wait for: the entry is **due at once** (`due: this account has no 5-hour limit, so there is no session reset to wait for`), never `stalled`. A week at its limit still holds it, at the budget guard, like any other start.
+
 The launch line names which one fired. A budget *reading* older than `WATCHDOG_USAGE_STALE` (default 180 min) cannot fire gate 1 — the bucket refills over five hours, so a three-hour-old percentage says nothing about now. The reset *epoch* is exempt: it is an absolute moment. An entry that cannot be judged at all — no usable reading — is `stalled`, drawn red, and the daemon asks for a fresh `/usage` probe (at most one per quarter hour) to clear it.
 
 ### States and tags
@@ -229,6 +231,8 @@ A pass that finds **no session** never writes an empty snapshot. The live file b
 ## The usage probe
 
 Claude Code has no usage subcommand and no file holding live limit state, so `claude-usage.sh` starts a throwaway session on the account, sends `/usage`, scrapes the pane and kills it — about four seconds, no turn taken, no completion tokens. The watchdog runs it every `WATCHDOG_USAGE_EVERY` minutes (60) and on a `stalled` verdict; the dashboard's `u` runs it when the reading is older than `CLAUDE_USAGE_MAX_AGE` (20). Every reading is stamped with the time it was taken and appended to `usage.log`, and a failed read leaves the last good numbers alone and says `stale`.
+
+**A panel without the 5-hour block is a reading.** Some accounts have no 5-hour limit at all; their `/usage` shows the week alone. The probe waits for either heading, and the parser writes `session_limit none` (empty session fields, never `0 %`) instead of failing — before this, every read on such an account failed as "no usage panel appeared" while the cache kept showing a day-old week. With `none`, nothing here acts on the session budget: no `at: reset` wait, no session hold or checkpoint test under the [budget guard](budget.md), no session band in the wind-down or the limit alerts. The week governs exactly what it governs on any account. The limit is judged on every read, per account, so an account that gets it back is gated on it again from the next read; the change is logged once to `usage.log` and sent to the phone once.
 
 The probe is a tmux session, and a tmux session does not inherit the environment of whatever created it, so the account is handed in explicitly — the [one rule](accounts.md) every launcher here follows.
 

@@ -101,6 +101,8 @@ An entry fires on whichever comes first:
 1. **the budget reads fresh** — `session_pct <= 10`. A rolling five-hour window that has just rolled has no reset time at all, so a barely-touched budget is due on its own. This gate fires on a quiet account whether or not anything ever hit a limit.
 2. **the window rolled over** — `now >= session_reset_at + 20s`, whatever the budget then reads.
 
+On an account with **no 5-hour limit** (`session_limit none` in `usage.tsv`, see [the dashboard's usage limits](dashboard.md#usage-limits-top-right)) neither gate has anything to read, and there is no reset to wait for: the entry is **due at once** (`due: this account has no 5-hour limit, so there is no session reset to wait for`), never `stalled`. A week at its limit still holds it, at the budget guard, like any other start.
+
 The launch line names which one fired, so a launch can be explained after the fact:
 
 ```
