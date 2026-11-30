@@ -3532,8 +3532,10 @@ LANE_ENV_RESERVED=" CLAUDE_CONFIG_DIR HOME PATH TMUX TMUX_PANE "
 # A name of a folder: created empty (700) when missing.
 lane_env_is_dir() { case "$1" in *_DIR|*_HOME) return 0 ;; esac; return 1; }
 
-# lane_env_parse "PAIRS" -> one valid NAME=value a line, the last of a name
-# winning; what is refused goes into LANE_ENV_BAD (one reason a line).
+# lane_env_parse "PAIRS": LANE_ENV_PARSED, one valid NAME=value a line, the
+# last of a name winning; what is refused goes into LANE_ENV_BAD (one reason a
+# line). Globals, not stdout: in a $(...) the refusals would die with the
+# subshell, and a refused pair must be SAID, not silently dropped.
 lane_env_parse() {
   local w name val out="" seen=" "
   LANE_ENV_BAD=""
@@ -3558,7 +3560,7 @@ lane_env_parse() {
     esac
   done
   for w in "${keep[@]}"; do out+="$w"$'\n'; done
-  printf '%s' "$out"
+  LANE_ENV_PARSED="$out"
 }
 
 # lane_env_optout ENTRY PHRASE: 0 when the entry's body has PHRASE as a line
@@ -3583,7 +3585,7 @@ lane_env_decide() {
     LANE_ENV_WHY="opted out: the body has the line \"$opt\" ([$sec] lane_env_optout)"
     return 1
   fi
-  LANE_ENV_PAIRS="$(lane_env_parse "$raw")"
+  lane_env_parse "$raw"; LANE_ENV_PAIRS="$LANE_ENV_PARSED"
   if [ -z "$LANE_ENV_PAIRS" ]; then LANE_ENV_WHY="[$sec] lane_env has no valid pair"; return 1; fi
   if [ -n "$opt" ]; then LANE_ENV_WHY="[$sec] lane_env; the body has no line \"$opt\""
   else LANE_ENV_WHY="[$sec] lane_env; no lane_env_optout, so every lane gets it"; fi
@@ -3648,7 +3650,7 @@ lane_env_for_launch() {
   hdr="$(sched_field "$f" lane-env)"
   if [ -n "$hdr" ]; then
     if [ -n "$(sched_field "$f" handed-from)" ]; then
-      pairs="$(lane_env_parse "$(printf '%s' "$pairs" | tr '\n' ' ') $hdr")"
+      lane_env_parse "$(printf '%s' "$pairs" | tr '\n' ' ') $hdr"; pairs="$LANE_ENV_PARSED"
       bad+="$LANE_ENV_BAD"
       why+="; and the lane-env: its sender ($(sched_field "$f" handed-from)) set for this host"
     else
