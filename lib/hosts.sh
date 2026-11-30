@@ -19,6 +19,12 @@
 #   e2e_slots = 2               # pc e2e slots this machine sends there (default 1)
 #   gpu = auto                  # pc slots: auto (d3d12 when the host has /dev/dxg), d3d12, cpu
 #   lanes = 4                   # lanes it may run at once (docs/pc-host.md, lanes on the pc host)
+#   lane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty   # extra environment for its lanes
+#   lane_env_optout = pushes from this host           # a brief with this line gets none
+#
+# A section named [local] is THIS machine: only lane_env / lane_env_optout
+# mean anything there (claude-watchdog.sh, lane_env), and it is never a host
+# to ssh to.
 #
 # WHY A FILE OF ITS OWN AND NOT config KEYS. muxtopus is published, and its
 # config keys have defaults written in the repository; an address, a user

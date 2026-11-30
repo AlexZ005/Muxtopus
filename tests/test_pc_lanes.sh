@@ -56,6 +56,9 @@ while [ \$# -gt 0 ]; do
 done
 case "\$target" in *dead*) echo "ssh: connect to host dead: Connection refused" >&2; exit 255 ;; esac
 [ "\$check" = 1 ] && exit 0
+# "oldpc" plays a far muxtopus from before lane_env: its watchdog has no
+# lane_env_for_launch, so the probe for it fails there.
+case "\$target" in *oldpc*) case "\$*" in *lane_env_for_launch*) exit 1 ;; esac ;; esac
 [ \$# = 0 ] && exit 0
 cmd="\$*"; H='$HOME'; X='$PC'; cmd="\${cmd//"\$H"/"\$X"}"
 cd '$PC' || exit 255
@@ -162,6 +165,44 @@ sed -i 's/^status: .*/status: error/' "$PSC/pcl-3.md"
 pass
 check "is this entry's failure too" [ "$(field "$SC/pcl-3.md" status)" = error ]
 check "..with a log line" grep -q "schedule pcl-3.md: pc could not launch it (error)" "$ST/log"
+
+echo "== lane_env: [<host>]'s pairs travel with the copy, and its opt-out"
+cat >> "$HOME/.config/muxtopus/hosts.conf" <<'EOF'
+[pc2]
+ssh = tester@pc2.invalid
+lanes = 4
+lane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty
+lane_env_optout = pushes from this host
+[oldpc]
+ssh = tester@oldpc.invalid
+lanes = 2
+lane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty
+EOF
+entry pe-1 pe-1 "host: pc2"
+pass
+check "the copy carries lane-env:, unexpanded (the far side expands it)" \
+  [ "$(field "$PSC/pe-1.md" lane-env)" = "GH_CONFIG_DIR=~/.cache/lane-gh-empty" ]
+check "..and handed-from:, which is what makes the far launcher honour it" [ -n "$(field "$PSC/pe-1.md" handed-from)" ]
+check "the log names the pair and why" grep -q 'schedule pe-1.md: lane env for pc2: GH_CONFIG_DIR -- \[pc2\] lane_env; the body has no line "pushes from this host"' "$ST/log"
+check "..never its value" bash -c '! grep -q "lane env for pc2: .*lane-gh-empty" "$1"' _ "$ST/log"
+# An opted-out entry that ALSO carries a lane-env: of its own: the opt-out is
+# decided here, and an entry's own header never travels.
+{ printf 'type: work\nat: 2026-01-01 00:00\nslug: pe-2\ncwd: /tmp\nstatus: pending\nhost: pc2\nlane-env: LE_FORGED=1\n'
+  printf -- '---\nopen the PR\npushes from this host\n'; } > "$SC/pe-2.md"
+pass
+check "an opted-out entry is handed over" [ -f "$PSC/pe-2.md" ]
+check "..without lane-env:, its own header stripped" [ -z "$(field "$PSC/pe-2.md" lane-env)" ]
+check "..and the log says it opted out" grep -q 'schedule pe-2.md: no lane env for pc2 -- opted out: the body has the line "pushes from this host"' "$ST/log"
+out="$("$W" --check pe-1 2>&1)"
+check "--check: the host and the pair as the far side will read it" \
+  grep -q 'lane env .*GH_CONFIG_DIR=~/.cache/lane-gh-empty' <<<"$out"
+check "..sent with the entry, after the far [local]" grep -q "(sent with the entry and applied there, after pc2's own \[local\] lane_env" <<<"$out"
+entry pe-3 pe-3 "host: oldpc"
+pass
+check "a far muxtopus that cannot apply it: NOT handed over" [ ! -f "$PSC/pe-3.md" ]
+check "..still pending here" [ "$(field "$SC/pe-3.md" status)" = pending ]
+check "..held, saying what to update" grep -q $'^pe-3.md\theld\theld: \\[oldpc\\] has lane_env, and oldpc.s muxtopus does not apply it' "$ST/sched-why.tsv"
+rm -f "$SC/pe-3.md"
 
 echo "== the far ledger, in tokens-by-lane.jsonl"
 cols="day session project lane model side requests in out cache_read cache_w5m cache_w1h thinking ctx_peak ctx_sum ctx_n tools web turns active_s compactions first_ts last_ts hours tool_mix coarse"

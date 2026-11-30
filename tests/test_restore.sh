@@ -29,6 +29,11 @@ entry() {  # entry NAME cwd [extra header lines...]
 wait_launched() { for i in $(seq 40); do grep -q '^status: launched' "$SC/$1.md" && break; sleep 0.25; done; }
 printf '● ready\n❯ \n' > "$HOME/fake-screen"
 mkdir -p "$HOME/proj-a" "$HOME/proj-b"
+# A host lane_env (tests/test_lane_env.sh has the launch side): the lanes
+# launched below start with it, and must come back with it.
+unset GH_CONFIG_DIR
+printf '[local]\nlane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty\n' > "$HOME/.config/muxtopus/hosts.conf"
+printf 'GH_CONFIG_DIR\n' > "$HOME/fake-claude.envnames"
 "$W" --on >/dev/null
 
 echo "== a pass writes one row per window of the session"
@@ -91,7 +96,9 @@ sid_a="$(col lane-a 6 "$LAST")"; sid_p="$(col plain 6 "$LAST")"; sid_b="$(col la
 mkdir -p "$HOME/.claude/projects/p"
 : > "$HOME/.claude/projects/p/$sid_a.jsonl"; : > "$HOME/.claude/projects/p/$sid_p.jsonl"
 rm -rf -- "${HOME:?}/proj-b"
-rm -f "$HOME/fake-claude.argv" "$HOME/fake-claude.keys"
+rm -f "$HOME/fake-claude.argv" "$HOME/fake-claude.keys" "$HOME/fake-claude.envlog"
+: > "$HOME/.config/muxtopus/hosts.conf"
+rm -rf -- "${HOME:?}/.cache/lane-gh-empty"
 out="$("$M" -n -d 2>&1)"
 check "muxtopus reported the restore" grep -q "restored 2 window(s) with their sessions, 2 plain" <<<"$out"
 lw="$(tmux list-windows -t claude -F $'#{window_name}\t#{pane_current_path}')"
@@ -114,6 +121,15 @@ check "..and the banner it shows says so, and that it was restored" \
 check "plain resumed with no flags" grep -qx -- "--resume $sid_p" <<<"$argv"
 check "lane-b (no transcript) was not resumed" bash -c '! grep -q -- "$1" <<<"$2"' _ "$sid_b" "$argv"
 check "..the log says which" grep -q "restore: lane-b: no transcript for session $sid_b; a plain window" "$ST/log"
+# A LANE GETS ITS LANE ENV BACK: the record its launch wrote, not whatever
+# hosts.conf says now (emptied here), and the folder made again (a reboot
+# can take a tmpfs). The hand-opened claude was never a lane: nothing.
+envlog="$(cat "$HOME/fake-claude.envlog" 2>/dev/null)"
+check "lane-a resumed with the lane env it was launched with" \
+  grep -q -- "^--resume $sid_a .*| GH_CONFIG_DIR=$HOME/.cache/lane-gh-empty\$" <<<"$envlog"
+check "..its folder made again" test -d "$HOME/.cache/lane-gh-empty"
+check "..and the log says so" grep -q 'restore: lane-a: lane env 1 variable(s) from its launch' "$ST/log"
+check "plain (not a lane) resumed without it" grep -q -- "^--resume $sid_p | GH_CONFIG_DIR unset\$" <<<"$envlog"
 # NOTHING IS TYPED into a restored window: a pasted line is a user turn,
 # and on a real reboot every resumed session took the old "carry on" as an
 # instruction and went to work (claude-watchdog.sh, restore_windows). The

@@ -53,6 +53,17 @@ sb_init() {
 #!/bin/bash
 # fake claude: record argv, publish sessions/<pid>.json, show $FAKE_SCREEN or a prompt.
 printf '%s\n' "$*" >> "$HOME/fake-claude.argv"
+# The environment it started with, but only the names a test lists in
+# fake-claude.envnames (one a line): a test of lane_env reads what the window
+# was given, and nothing else of the caller's environment lands in a file.
+if [ "${1:-}" != --help ] && [ -f "$HOME/fake-claude.envnames" ]; then
+  while IFS= read -r n; do
+    [ -n "$n" ] && if [ -n "${!n+x}" ]; then printf '%s=%s\n' "$n" "${!n}"; else printf '%s unset\n' "$n"; fi
+  done < "$HOME/fake-claude.envnames" > "$HOME/fake-claude.env"
+  # ...and one line per start, after its argv: a restore starts several at
+  # once, and the file above keeps only whichever came last.
+  printf '%s | %s\n' "$*" "$(paste -sd' ' "$HOME/fake-claude.env")" >> "$HOME/fake-claude.envlog"
+fi
 # --help, like the real one: the launcher reads it once for the flags this CLI
 # takes. FAKE_CLAUDE_OLD=1 plays a CLI without --append-system-prompt-file
 # or --settings.
