@@ -2389,7 +2389,11 @@ budget_fresh_resume() {
     printf 'title: %s (fresh resume)\n' "$lane"
     printf 'slug: %s\n' "$lane"
     if [ -n "$f" ]; then
-      for k in window parent cwd template model effort permission-mode priority rc watchdog monitor; do
+      # handed-from and lane-env TOGETHER: a lane handed here with its
+      # sender's lane_env must not start fresh without it (lane_env_for_launch
+      # honours the header only beside handed-from). The opt-out phrase needs
+      # nothing: it is in the original brief, quoted below as it was.
+      for k in window parent cwd template model effort permission-mode priority rc watchdog monitor handed-from lane-env; do
         v="$(sched_field "$f" "$k")"
         [ "$k" = cwd ] && [ -z "$v" ] && v="$cwd"
         [ -n "$v" ] && printf '%s: %s\n' "$k" "$v"

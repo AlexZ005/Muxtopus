@@ -132,6 +132,9 @@ clear_all
 echo "== a big context with an open handover resumes FRESH from it"
 setkey WATCHDOG_BUDGET_WAVE 2
 launch big release
+# As if it had been handed here with its sender's lane_env (lane_env_for_launch):
+# the fresh entry must keep both, or it starts without that environment.
+sed -i '0,/^status: /s//handed-from: origin-host\nlane-env: GH_CONFIG_DIR=~\/.cache\/lane-gh-empty\nstatus: /' "$SC/big.md"
 OLDWIN="$(tmux list-windows -t claude -F '#{window_id} #{window_name}' | awk '$2=="big"{print $1}')"
 transcript big 300000 "working on it" 30
 printf '# STATUS big\nnext: phase 3\n' > "$HO/STATUS-big.md"
@@ -142,6 +145,7 @@ R="$SC/big-resume.md"
 check "the resume entry is written" [ -f "$R" ]
 check "..with the lane's own slug" grep -q '^slug: big$' "$R"
 check "..the original's model, effort and priority" bash -c "grep -q '^model: opus$' '$R' && grep -q '^effort: high$' '$R' && grep -q '^priority: release$' '$R'"
+check "..its handed-from: and lane-env:, together" bash -c "grep -q '^handed-from: origin-host$' '$R' && grep -q '^lane-env: GH_CONFIG_DIR=~/.cache/lane-gh-empty$' '$R'"
 check "..resume: fresh and the window it replaces" grep -q "^replaces: %[0-9]* $OLDSID$" "$R"
 check "..'read your handover first', then the original brief" bash -c "grep -q 'resuming in a FRESH session.*300000 tokens' '$R' && grep -q 'the original brief for big' '$R'"
 check "..and launched in the same pass" grep -q '^status: launched' "$R"
