@@ -40,6 +40,41 @@ gpu = auto                  # auto | d3d12 | cpu  (see "The GPU")
 
 `MUXTOPUS_HOSTS` moves the file. `ssh` is required. The rest have defaults.
 
+## Lane environment
+
+Two more keys add environment variables to every lane a host launches, with an opt-out a brief can state. The use they were made for: on a machine whose account is signed in to a code host's CLI, lanes that do not push start with that CLI's config folder pointed at an empty folder. A lane that reads the web, downloads data or runs a local server then has no sign-in to use, whatever a page tells it.
+
+```ini
+# ~/.config/muxtopus/hosts.conf
+[local]                                        # this machine's own lanes
+lane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty
+lane_env_optout = pushes from this host
+
+[pc]                                           # lanes this machine hands to pc
+ssh = alice@192.0.2.10
+lanes = 4
+lane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty
+lane_env_optout = pushes from this host
+```
+
+- **`[local]` is this machine.** It is never reached by ssh and never counted as a lane host, whatever else it says. Its `lane_env` applies to the lanes this machine opens.
+- **`[<host>]` is the lanes handed to that host.** The decision is made here, against the entry's body, and the pairs travel with the copy as a `lane-env:` header. The host's own watchdog applies them after its own `[local]` pairs (the later of a name wins), with `~` and `$HOME` expanded there. A host whose muxtopus is too old to apply them is not handed the entry at all: it stays pending here, held with a note saying to update muxtopus there.
+- **`lane_env`** is `NAME=value` pairs separated by spaces, one word each. A value may hold letters, digits and `_ . / : @ % + , = ~ -`. The only expansions are `~` at the start and `$HOME` or `${HOME}`, and nothing is ever run. `#` starts a comment, so a value cannot hold one. A refused pair is left out, logged, and makes `--check` fail. A pair is refused for an odd name, a character outside that set, another `$`, or a name the launcher sets itself (`CLAUDE_CONFIG_DIR`, `HOME`, `PATH`, `TMUX`, `TMUX_PANE`).
+- **`lane_env_optout`** is a literal phrase. An entry whose body has it **on a line of its own** (spaces around it aside) launches without the host's `lane_env`. The phrase inside a longer line does not count, so a brief that quotes the rule does not opt itself out.
+- **Folders.** A name ending in `_DIR` or `_HOME` names a folder. When it is missing, it is created empty with mode 700 before the launch. When a `*_CONFIG_DIR` folder already has something in it, the launch goes on and the log carries a warning, because what is in there is what the lane will be signed in with.
+- **Where it applies.** It applies to schedule launches, which include windows `c` opens, since those are schedule entries too. A lane rebuilt by `--restore` comes back with the environment it was launched with, from a record under `~/.local/state/claude-watchdog/lane-env/`, and not with whatever `hosts.conf` says by then. The dashboard's own windows and windows opened by hand get nothing.
+- **Not for secrets.** A value sits in the window's environment and in that record. The log and `--check` print a folder's path, never another value.
+
+`claude-watchdog.sh --check <entry>` shows where the entry runs and what it gets, and why:
+
+```text
+  host           local   (this machine opens the window)
+  lane env       GH_CONFIG_DIR=/home/alice/.cache/lane-gh-empty
+                 (applied: [local] lane_env; the body has no line "pushes from this host")
+```
+
+For an entry that opts out it shows `none -- opted out: the body has the line "pushes from this host"`.
+
 ## Turning pc slots on
 
 ```bash
