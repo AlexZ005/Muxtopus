@@ -3483,6 +3483,195 @@ sched_pane_sid() {
   return 1
 }
 
+# ------------------------------------------------------------ lane_env
+# EXTRA ENVIRONMENT FOR EVERY LANE A HOST LAUNCHES, from hosts.conf:
+#
+#   [local]                                    # this machine's own lanes
+#   lane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty
+#   lane_env_optout = pushes from this host
+#
+#   [pc]                                       # lanes this machine hands to pc
+#   lane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty
+#
+# WHY. On a machine whose account is signed in to a code host's CLI, every
+# lane inherits that sign-in, and most lanes never need it: they read the
+# web, download data, run a dev server. A lane that does any of that can be
+# told by a page to use whatever the account can, and the only defence that
+# does not depend on the lane saying no is that the sign-in is not there. A
+# CLI's config dir pointed at an empty folder is exactly that, and it is one
+# environment variable. The lanes that do push say so in their brief, on a
+# line of its own (lane_env_optout), and start as before.
+#
+# WHERE IT IS APPLIED: schedule launches only (launch_schedule's new-window,
+# and restore_windows for a lane that had it). The dashboard's own windows and
+# windows opened by hand are not lanes and are left alone. A window `c` opens
+# IS a schedule entry, so it gets it too.
+#
+# A HANDED ENTRY CARRIES ITS HOST'S SETTING. A `host: pc` entry is not
+# launched here: host_handoff copies it to pc and pc's own watchdog opens the
+# window. So [pc]'s pairs are decided HERE (the opt-out against this body)
+# and travel in the copy as a `lane-env:` header, unexpanded; the far
+# launcher expands ~ and $HOME with ITS HOME, creates the folders THERE, and
+# adds them after its own [local] pairs. A `lane-env:` header is honoured only
+# in an entry that also says `handed-from:` -- it is how a host's setting
+# travels, not a per-entry knob.
+#
+# VALUES: one word each (pairs are split on whitespace), from a safe set of
+# characters, with `~` at the start and `$HOME` / `${HOME}` the only
+# expansions. Nothing is ever eval'd: hosts.conf is read, not run. A `#`
+# starts a comment in hosts.conf, so a value cannot hold one.
+#
+# NOT FOR SECRETS: the value sits in the window's environment and in a record
+# under the state folder (for the restore). Neither the log nor --check prints
+# a value that is not a path.
+
+LANE_ENV_NAME_RE='^[A-Za-z_][A-Za-z0-9_]*$'
+# What the launcher itself owns: the account's profile (CLAUDE_CONFIG_DIR),
+# the window's own tmux, and the two a lane cannot start without.
+LANE_ENV_RESERVED=" CLAUDE_CONFIG_DIR HOME PATH TMUX TMUX_PANE "
+# A name of a folder: created empty (700) when missing.
+lane_env_is_dir() { case "$1" in *_DIR|*_HOME) return 0 ;; esac; return 1; }
+
+# lane_env_parse "PAIRS" -> one valid NAME=value a line, the last of a name
+# winning; what is refused goes into LANE_ENV_BAD (one reason a line).
+lane_env_parse() {
+  local w name val out="" seen=" "
+  LANE_ENV_BAD=""
+  local -a ws=() keep=()
+  read -r -a ws <<<"$1"
+  for w in "${ws[@]}"; do
+    case "$w" in *=*) ;; *) LANE_ENV_BAD+="\"$w\": not NAME=value"$'\n'; continue ;; esac
+    name="${w%%=*}"; val="${w#*=}"
+    if ! [[ "$name" =~ $LANE_ENV_NAME_RE ]]; then
+      LANE_ENV_BAD+="\"$name\": not a variable name"$'\n'; continue
+    fi
+    case "$LANE_ENV_RESERVED" in *" $name "*) LANE_ENV_BAD+="$name: the launcher sets it itself"$'\n'; continue ;; esac
+    if [[ "$val" =~ [^A-Za-z0-9_./:@%+,=~\$\{\}-] ]]; then
+      LANE_ENV_BAD+="$name: the value has a character outside A-Z a-z 0-9 _ . / : @ % + , = ~ - (and \$HOME)"$'\n'; continue
+    fi
+    local probe="${val//\$\{HOME\}/}"; probe="${probe//\$HOME/}"
+    case "$probe" in *'$'*|*'{'*|*'}'*) LANE_ENV_BAD+="$name: only \$HOME and \${HOME} are expanded"$'\n'; continue ;; esac
+    # The last of a name wins, in its first place.
+    case "$seen" in
+      *" $name "*) local i; for i in "${!keep[@]}"; do [ "${keep[$i]%%=*}" = "$name" ] && keep[i]="$name=$val"; done ;;
+      *) keep+=("$name=$val"); seen+="$name " ;;
+    esac
+  done
+  for w in "${keep[@]}"; do out+="$w"$'\n'; done
+  printf '%s' "$out"
+}
+
+# lane_env_optout ENTRY PHRASE: 0 when the entry's body has PHRASE as a line
+# of its own (whitespace around it aside). A phrase inside a longer line is
+# not an opt-out: a brief that QUOTES the rule ("lanes that do not say
+# 'pushes from this host' get ...") must not opt itself out by quoting it.
+lane_env_optout() {
+  [ -n "$2" ] || return 1
+  sched_body "$1" | awk -v p="$2" '{ gsub(/^[ \t]+|[ \t\r]+$/, "") } $0 == p { found = 1; exit } END { exit !found }'
+}
+
+# lane_env_decide SECTION ENTRY: what SECTION's lane_env gives this entry.
+# LANE_ENV_PAIRS (NAME=value lines, unexpanded), LANE_ENV_WHY (one line),
+# LANE_ENV_BAD (refused pairs). Returns 0 when there are pairs to apply.
+lane_env_decide() {
+  local sec="$1" f="$2" raw opt
+  LANE_ENV_PAIRS=""; LANE_ENV_BAD=""
+  raw="$(mux_host_get "$sec" lane_env)"
+  if [ -z "$raw" ]; then LANE_ENV_WHY="no lane_env in hosts.conf [$sec]"; return 1; fi
+  opt="$(mux_host_get "$sec" lane_env_optout)"
+  if lane_env_optout "$f" "$opt"; then
+    LANE_ENV_WHY="opted out: the body has the line \"$opt\" ([$sec] lane_env_optout)"
+    return 1
+  fi
+  LANE_ENV_PAIRS="$(lane_env_parse "$raw")"
+  if [ -z "$LANE_ENV_PAIRS" ]; then LANE_ENV_WHY="[$sec] lane_env has no valid pair"; return 1; fi
+  if [ -n "$opt" ]; then LANE_ENV_WHY="[$sec] lane_env; the body has no line \"$opt\""
+  else LANE_ENV_WHY="[$sec] lane_env; no lane_env_optout, so every lane gets it"; fi
+  return 0
+}
+
+# The value as THIS machine spells it: ~ at the start, $HOME, ${HOME}.
+lane_env_expand() {
+  local v="$1"
+  case "$v" in '~') v="$HOME" ;; '~/'*) v="$HOME/${v#\~/}" ;; esac
+  v="${v//\$\{HOME\}/$HOME}"; v="${v//\$HOME/$HOME}"
+  printf '%s' "$v"
+}
+
+# How --check and the log show a pair: a folder's path, never another value.
+# A second argument "raw" leaves it as written: a far host spells ~ its own way.
+lane_env_show() {
+  local name="${1%%=*}" val="${1#*=}"
+  [ "${2:-}" = raw ] || val="$(lane_env_expand "$val")"
+  if lane_env_is_dir "$name"; then printf '%s=%s' "$name" "$val"; else printf '%s=(value not shown)' "$name"; fi
+}
+
+# lane_env_args PAIRS [CREATE]: LANE_ENV_ARGS (-e NAME=value, expanded here)
+# and LANE_ENV_NOTES (warnings, one a line). With CREATE=1 a missing folder
+# is made, empty and 700 -- the point is that it IS empty, so a CLI finds no
+# sign-in there; a *_CONFIG_DIR that already holds something is said, since
+# that something is what the lane will be signed in with, and the launch goes
+# on (it is the operator's folder to empty, not the launcher's).
+lane_env_args() {
+  local pairs="$1" create="${2:-0}" p name val n
+  LANE_ENV_ARGS=(); LANE_ENV_NOTES=""
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    name="${p%%=*}"; val="$(lane_env_expand "${p#*=}")"
+    LANE_ENV_ARGS+=(-e "$name=$val")
+    lane_env_is_dir "$name" || continue
+    case "$val" in /*) ;; *) LANE_ENV_NOTES+="$name is not an absolute path; nothing created"$'\n'; continue ;; esac
+    if [ -e "$val" ] && [ ! -d "$val" ]; then
+      LANE_ENV_NOTES+="$name=$val exists and is not a folder"$'\n'
+    elif [ ! -e "$val" ]; then
+      if [ "$create" = 1 ]; then
+        if ( umask 077; mkdir -p "$val" ) 2>/dev/null; then chmod 700 "$val" 2>/dev/null
+        else LANE_ENV_NOTES+="$name=$val could not be created"$'\n'; fi
+      fi
+    else
+      case "$name" in
+        *_CONFIG_DIR)
+          n="$(find "$val" -mindepth 1 -maxdepth 1 2>/dev/null | grep -c '')"
+          [ "${n:-0}" -gt 0 ] && LANE_ENV_NOTES+="WARNING: $name=$val is not empty ($n entries) -- the lane sees what is in it"$'\n' ;;
+      esac
+    fi
+  done <<<"$pairs"
+}
+
+# EVERYTHING THIS MACHINE GIVES ONE LAUNCH: [local]'s pairs, then a handed
+# entry's `lane-env:` header (its sender's [<this host>] setting), the later
+# of a name winning. LANE_ENV_PAIRS / LANE_ENV_WHY / LANE_ENV_BAD as above.
+lane_env_for_launch() {
+  local f="$1" why="" bad="" pairs="" hdr
+  if lane_env_decide local "$f"; then pairs="$LANE_ENV_PAIRS"; fi
+  why="$LANE_ENV_WHY"; bad="$LANE_ENV_BAD"
+  hdr="$(sched_field "$f" lane-env)"
+  if [ -n "$hdr" ]; then
+    if [ -n "$(sched_field "$f" handed-from)" ]; then
+      pairs="$(lane_env_parse "$(printf '%s' "$pairs" | tr '\n' ' ') $hdr")"
+      bad+="$LANE_ENV_BAD"
+      why+="; and the lane-env: its sender ($(sched_field "$f" handed-from)) set for this host"
+    else
+      why+="; a lane-env: header is ignored in an entry that was not handed over"
+    fi
+  fi
+  LANE_ENV_PAIRS="$pairs"; LANE_ENV_WHY="$why"; LANE_ENV_BAD="$bad"
+  [ -n "$pairs" ]
+}
+
+# The record a restore reads: what the lane STARTED with, expanded, so a
+# window rebuilt after a crash comes back with the same environment rather
+# than whatever hosts.conf says by then -- and above all not with the sign-in
+# back. Written for every launch: an entry that got nothing removes its
+# lane's old record.
+LANE_ENV_REC="$STATE_DIR/lane-env"
+lane_env_record() {
+  local slug="$1"; shift
+  [ -n "$slug" ] || return 0
+  if [ $# -eq 0 ]; then rm -f "$LANE_ENV_REC/$slug"; return 0; fi
+  ( umask 077; mkdir -p "$LANE_ENV_REC" && printf '%s\n' "$@" > "$LANE_ENV_REC/$slug" )
+}
+
 launch_schedule() {
   local f="$1" why="${2:-}"
   local type at title win cwd tmpl slug wname idx pane bodyf warn model effort
@@ -3608,9 +3797,24 @@ launch_schedule() {
   # reads it, then becomes claude with the same argv. Linux execs as before.
   local -a lwrap=()
   [ "${MUX_OS:-Linux}" = Darwin ] && [ "$(mux_login_shell)" = /bin/zsh ] && lwrap=(/bin/zsh -c 'exec "$@"' claude-lane)
+  # THE HOST'S LANE ENVIRONMENT (lane_env above): after MUX_TMUX_ENV, so a
+  # pair can never stand in for the account's profile (the reserved names).
+  local p; LANE_ENV_ARGS=(); LANE_ENV_NOTES=""
+  if lane_env_for_launch "$f"; then
+    lane_env_args "$LANE_ENV_PAIRS" 1
+    log "schedule $(basename "$f"): lane env $(while IFS= read -r p; do [ -n "$p" ] && printf '%s ' "$(lane_env_show "$p")"; done <<<"$LANE_ENV_PAIRS")-- $LANE_ENV_WHY"
+  elif [ "$LANE_ENV_WHY" != "no lane_env in hosts.conf [local]" ]; then
+    log "schedule $(basename "$f"): no lane env -- $LANE_ENV_WHY"
+  fi
+  while IFS= read -r p; do [ -n "$p" ] && log "schedule $(basename "$f"): lane env: ignored $p"; done <<<"$LANE_ENV_BAD"
+  while IFS= read -r p; do [ -n "$p" ] && log "schedule $(basename "$f"): lane env: $p"; done <<<"$LANE_ENV_NOTES"
+  local -a lane_env=("${LANE_ENV_ARGS[@]}")
+  local -a lane_env_rec=()
+  for p in "${lane_env[@]}"; do [ "$p" = -e ] || lane_env_rec+=("$p"); done
+  lane_env_record "$slug" "${lane_env_rec[@]}"
   read -r pane wid < <(mux_tmux new-window -d -P -F '#{pane_id} #{window_id}' \
           "${targs[@]}" -n "$wname" -c "$cwd" \
-          "${MUX_TMUX_ENV[@]}" \
+          "${MUX_TMUX_ENV[@]}" "${lane_env[@]}" \
           "${lwrap[@]}" "$HOME/.local/bin/claude" ${model:+--model "$model"} ${effort:+--effort "$effort"} \
             ${pmode:+--permission-mode "$pmode"} "${idargs[@]}" 2>/dev/null)
   if [ -z "$pane" ]; then
@@ -3739,6 +3943,7 @@ restore_windows() {
   local wid idx name cwd pane sid parent model effort pmode src pid
   local -a R_NAME=() R_PANE=() R_WID=() R_SID=() R_PARENT=() R_KIND=()
   local n=0 i k=0 plain=0 skipped=0 cmd newpane newwid newidx slug rc=0 idargs
+  local -a lane_env=(); local p
   [ -f "$f" ] || { echo "restore: no snapshot at $f" >&2; return 1; }
   if ! mux_tmux has-session -t "=$MUX_TMUX" 2>/dev/null; then
     echo "restore: no tmux session '$MUX_TMUX' -- run muxtopus first (muxtopus --restore does both)" >&2
@@ -3786,7 +3991,7 @@ restore_windows() {
     else
       targs=(-t "$MUX_TMUX:")
     fi
-    cmd=""
+    cmd=""; slug=""
     if [ -n "$sid" ] && transcript_of "$sid" >/dev/null; then
       # A LANE KEEPS ITS IDENTITY across the restore: the same file the
       # launcher gave it, rewritten now, on the same flag -- when the CLI
@@ -3807,11 +4012,21 @@ restore_windows() {
     elif [ -n "$sid" ]; then
       log "restore: $name: no transcript for session $sid; a plain window in $cwd"
     fi
+    # A LANE COMES BACK WITH THE ENVIRONMENT IT STARTED WITH (lane_env_record):
+    # a lane launched without the account's sign-in must not get it back from
+    # a crash. Its folders are made again if the reboot took them (a tmpfs).
+    lane_env=()
+    if [ -n "$cmd" ] && [ -n "${slug:-}" ] && [ -s "$LANE_ENV_REC/$slug" ]; then
+      lane_env_args "$(cat "$LANE_ENV_REC/$slug")" 1
+      lane_env=("${LANE_ENV_ARGS[@]}")
+      log "restore: $name: lane env $(( ${#lane_env[@]} / 2 )) variable(s) from its launch"
+      while IFS= read -r p; do [ -n "$p" ] && log "restore: $name: lane env: $p"; done <<<"$LANE_ENV_NOTES"
+    fi
     # The index it actually got is read back: an appended window takes the
     # lowest free index, which may be the one the next row would ask for.
     if [ -n "$cmd" ]; then
       read -r newpane newwid newidx < <(mux_tmux new-window -d -P -F '#{pane_id} #{window_id} #{window_index}' \
-        "${targs[@]}" -n "$name" -c "$cwd" "${MUX_TMUX_ENV[@]}" "$cmd" 2>/dev/null)
+        "${targs[@]}" -n "$name" -c "$cwd" "${MUX_TMUX_ENV[@]}" "${lane_env[@]}" "$cmd" 2>/dev/null)
     else
       read -r newpane newwid newidx < <(mux_tmux new-window -d -P -F '#{pane_id} #{window_id} #{window_index}' \
         "${targs[@]}" -n "$name" -c "$cwd" "${MUX_TMUX_ENV[@]}" 2>/dev/null)
@@ -3886,6 +4101,36 @@ sched_resolve_file() {
 }
 
 kv() { printf '  %-14s %s\n' "$1" "$2"; }
+
+# --check's lane env lines: where the entry would run, which section's
+# lane_env applies, and why or why not -- the opt-out phrase found or not.
+# 1 when a pair is refused (a hosts.conf to fix), 0 otherwise.
+sched_check_lane_env() {
+  local f="$1" h p rc=0 lab="lane env"
+  h="$(MEM_HELD=0 sched_host "$f")"
+  if [ "$h" = local ]; then
+    kv host "local   (this machine opens the window)"
+    lane_env_for_launch "$f"
+  else
+    kv host "$h   (handed to $h; its watchdog opens the window${MUXTOPUS_LANE_HOST:+; a :held knob is read as not held})"
+    lane_env_decide "$h" "$f"
+  fi
+  if [ -n "$LANE_ENV_PAIRS" ]; then
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      kv "$lab" "$(lane_env_show "$p" "$( [ "$h" = local ] || echo raw)")"; lab=""
+    done <<<"$LANE_ENV_PAIRS"
+    if [ "$h" = local ]; then kv "" "(applied: $LANE_ENV_WHY)"
+    else kv "" "(sent with the entry and applied there, after $h's own [local] lane_env: $LANE_ENV_WHY)"; fi
+  else
+    kv "$lab" "none -- $LANE_ENV_WHY"
+  fi
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    kv "" "IGNORED: $p"; rc=1
+  done <<<"$LANE_ENV_BAD"
+  return "$rc"
+}
 
 sched_check_one() {
   local f="$1" body="${2:-}"
@@ -3982,6 +4227,7 @@ sched_check_one() {
     kv handover "$HANDOVERS/STATUS-$slug.md   (not written yet)"
   fi
   kv "finish with" "handover.sh done $slug"
+  sched_check_lane_env "$f" || rcout=1
 
   # WHERE THE WINDOW LANDS, resolved against the live session exactly as the
   # launcher resolves it -- by INDEX, because -t by name errors on duplicates
@@ -5875,6 +6121,9 @@ far_path() { case "$1" in "$HOME"/*) printf '"$HOME/%s"' "${1#"$HOME"/}" ;; *) p
 lane_hosts() {
   local h n
   for h in $(mux_host_names); do
+    # [local] is THIS machine (its lane_env): never a host to reach by ssh,
+    # whatever it says about lanes.
+    [ "$h" = local ] && continue
     n="$(mux_host_get "$h" lanes 0)"
     case "$n" in ''|*[!0-9]*|0) ;; *) printf '%s\n' "$h" ;; esac
   done
@@ -6051,7 +6300,7 @@ host_capacity() {
 # this entry is marked launched, with host: set, and the tree gets the row
 # its pane fills in once the far tree has it (hosts_pass).
 host_handoff() {
-  local f="$1" h="$2" why="$3" name tmp sched_rel slug parent
+  local f="$1" h="$2" why="$3" name tmp sched_rel slug parent p
   name="$(basename "$f")"
   sched_rel="$(rel_home "$SCHEDULES")"
   if ! host_sh "$h" "[ -f $(far_path "$STATE_DIR/enabled") ] && mux_tmux has-session -t \"=\$MUX_TMUX\"" >/dev/null 2>&1; then
@@ -6062,7 +6311,7 @@ host_handoff() {
   awk -v at="$(date '+%Y-%m-%d %H:%M')" -v from="$(hostname -s 2>/dev/null || echo here)" '
     !hdr { print; next }
     /^---$/ { print "handed-from: " from; hdr = 0; print; next }
-    /^(host|after|status|at|launched|slug): / { next }
+    /^(host|after|status|at|launched|slug|lane-env): / { next }
     { print }
     END { }
     BEGIN { hdr = 1 }' "$f" > "$tmp"
@@ -6071,6 +6320,25 @@ host_handoff() {
   # but the handover path both sides use is built from it, and a lane named
   # differently there would write a file nothing here watches.
   sed -i "1i slug: $(sched_slug "$f")" "$tmp"
+  # THE HOST'S LANE ENVIRONMENT TRAVELS WITH THE COPY ([<host>] lane_env,
+  # decided here against this body; the far launcher expands and applies it).
+  # A far muxtopus that predates it would launch the lane WITHOUT it -- the
+  # sign-in it exists to keep out, back in -- so such a host is not handed
+  # the entry at all: held, saying what to update. Fail closed: it is a
+  # security setting, and "it launched, just without the setting" is the
+  # silent kind of wrong.
+  if lane_env_decide "$h" "$f"; then
+    if ! host_sh "$h" "grep -q '^lane_env_for_launch()' $(far_path "$SCRIPT_DIR/claude-watchdog.sh")" >/dev/null 2>&1; then
+      rm -f "$tmp"
+      sched_note "$f" held "held: [$h] has lane_env, and $h's muxtopus does not apply it (update muxtopus there)"
+      return 1
+    fi
+    sed -i "1i lane-env: $(printf '%s' "$LANE_ENV_PAIRS" | paste -sd' ')" "$tmp"
+    log "schedule $name: lane env for $h: $(printf '%s' "$LANE_ENV_PAIRS" | sed 's/=.*//' | paste -sd' ') -- $LANE_ENV_WHY"
+  else
+    [ "$LANE_ENV_WHY" = "no lane_env in hosts.conf [$h]" ] || log "schedule $name: no lane env for $h -- $LANE_ENV_WHY"
+  fi
+  while IFS= read -r p; do [ -n "$p" ] && log "schedule $name: lane env for $h: ignored $p"; done <<<"$LANE_ENV_BAD"
   sed -i "1i status: pending" "$tmp"; sed -i "1i at: $(date '+%Y-%m-%d %H:%M')" "$tmp"
   # A FAR HOME OF ITS OWN (a Mac): the entry's paths under this HOME -- its
   # cwd:, the handover and brief paths its text names -- are written as the
