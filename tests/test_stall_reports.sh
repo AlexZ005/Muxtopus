@@ -179,6 +179,15 @@ printf '# asks\n' > "$HO/QUESTIONS-nud.md"; rm -f "$ST/reports"; pass
 check "a lane with an unanswered QUESTIONS file is not nudged" [ "$(heard nud | grep -c 'Your background job')" = 1 ]
 check "..and the report says why" grep -q 'not nudged: its QUESTIONS file is unanswered' <<<"$(heard orch | tail -1)"
 rm -f "$HO/QUESTIONS-nud.md"
+# A lane at its context cap is told to checkpoint and stop, never to continue.
+for variant in last then-msq; do
+  lane cap$variant listen; old_turn cap$variant 30; sleep 2; tree cap$variant orch
+  printf '# cap\nresume here: x\nCHECKPOINT for relaunch\n' > "$HO/STATUS-cap$variant.md"
+  [ "$variant" = then-msq ] && printf 'msq: 3 calls, 2 useful\n' >> "$HO/STATUS-cap$variant.md"
+  rm -f "$ST/reports"; pass
+  check "cap ($variant): told to checkpoint and stop" grep -q 'Checkpoint and stop' <<<"$(heard cap$variant)"
+  check "cap ($variant): never told to continue" bash -c "! grep -q 'Your background job' <<<\"\$(cat '$HOME/heard-cap$variant' 2>/dev/null)\""
+done
 setkey WATCHDOG_NUDGE_STALLED off
 
 echo "== WATCHDOG_CLOSE_FINISHED (off by default)"
