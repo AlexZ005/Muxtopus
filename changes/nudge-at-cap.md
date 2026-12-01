@@ -1,0 +1,3 @@
+## watchdog: a lane at its context cap is not nudged to continue
+
+- A lane at its context cap is told to checkpoint and stop, never to continue: when its handover carries a `CHECKPOINT` line among its last few lines (a trailing note after it is fine), the stalled-lane nudge and the lost-notification nudge send "checkpoint and stop" instead of "continue your brief".

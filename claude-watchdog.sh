@@ -5646,10 +5646,21 @@ report_where() {
   esac
 }
 
+# A lane at its context cap writes a CHECKPOINT line into its handover and
+# stops. A nudge that says "continue" would push it past the cap, so the
+# nudges ask: is the checkpoint line in the last ~8 lines (a trailing "msq:"
+# or similar line may follow it)? 0 when it is.
+CAP_MSG="[muxtopus] Your handover says you are at your context cap (CHECKPOINT). Checkpoint and stop: save your state, make sure the handover is current, and stop. Do not continue your brief; a fresh window picks it up."
+at_cap_checkpoint() {
+  local f="$HANDOVERS/STATUS-$1.md"
+  [ -n "$1" ] && [ -f "$f" ] || return 1
+  tail -n 8 "$f" 2>/dev/null | grep -qi 'CHECKPOINT'
+}
+
 # THE OPT-IN NUDGE (WATCHDOG_NUDGE_STALLED). Once per stall episode: the
 # ledger key lives exactly as long as the stall does. 0 when it typed.
 report_nudge() {
-  local pane="$1" name="$2" enabled="$3" lane text prio
+  local pane="$1" name="$2" enabled="$3" lane text prio msg
   NUDGE_WHY=""
   lane="$(lane_slug_of "$name")"
   [ "$enabled" = 1 ] || { NUDGE_WHY="disarmed"; return 1; }
@@ -5667,7 +5678,8 @@ report_nudge() {
   if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text"; then
     NUDGE_WHY="no longer at its prompt"; return 1
   fi
-  report_type "$pane" "$NUDGE_MSG" || { NUDGE_WHY="send-keys failed"; return 1; }
+  msg="$NUDGE_MSG"; at_cap_checkpoint "$lane" && msg="$CAP_MSG"
+  report_type "$pane" "$msg" || { NUDGE_WHY="send-keys failed"; return 1; }
   [ "$BUDGET" = on ] && budget_started nudge "$lane"
   log "nudged $name (pane $pane): stalled, WATCHDOG_NUDGE_STALLED=on"
   return 0
@@ -5711,6 +5723,7 @@ done_pass() {
       text="$(pane_tmux "$pane" capture-pane -p 2>/dev/null)" || continue
       if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text"; then continue; fi
       text="[muxtopus] A background run of yours finished $(dur_hm "$age") ago and this window has been idle since, so its notification looks lost: $(head -c 500 "$m" | tr '\n\t' '  '). Read its output, then continue from your handover's next step."
+      at_cap_checkpoint "$lane" && text="$CAP_MSG"
       report_type "$pane" "$text" || continue
       mv -f "$m" "$m.nudged"
       [ "$BUDGET" = on ] && budget_started nudge "$lane"
