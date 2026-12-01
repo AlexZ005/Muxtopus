@@ -211,8 +211,8 @@ verification each lane says it ran, and write what CLAUDE.md, CHANGELOG.md
 and the docs should say from each lane's "For the orchestrator" section. A
 lane that is open and stranded is not resumed: say so, and mark this item
 done with that lane listed as OWED. Never type into an idle window that is
-holding a gate (waiting for the owner's word): its wait is the point. When
-done, also run `handover.sh done {{PARENT}}`.
+holding a gate (waiting for the owner's word): its wait is the point. Close
+only your own handover ({{SLUG}}); {{PARENT}}'s is the orchestrator's to close.
 
 """,
     "sweep.md": """\
