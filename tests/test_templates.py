@@ -107,6 +107,14 @@ def main() -> int:
             check(not re.search(r"^(type|at|slug):", text, re.M),
                   "%-15s is a template, not an entry (no header)" % name)
 
+        # (c2) A DONE MOVES ONLY ITS OWN SLUG. No text may tell a window to
+        # close its parent's handover: an integrate step did, and the
+        # orchestrator's open STATUS went to done/ while it still ran.
+        for name in ALL:
+            text = (tpl / name).read_text()
+            check(not re.search(r"handover\.sh\s+done\s+\{\{PARENT\}\}", text),
+                  "%-15s never runs handover.sh done on the parent" % name)
+
         sweep = (tpl / "sweep.md").read_text()
         check("`reset` when none does" in sweep and "NEVER\n   sooner" in sweep,
               "the sweep's own default cadence is at: reset, never sooner")

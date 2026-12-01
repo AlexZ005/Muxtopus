@@ -194,6 +194,21 @@ done
 check "an unknown command exits non-zero" [ "$rc" != 0 ]
 check "...and prints the usage"       grep -q "handover.sh path" "$SB/out"
 
+echo "== done moves only its own exact slug"
+for n in lane-a lane-b lane-a-2 lane-a-20261201-232547; do
+  printf '# %s\n' "$n" > "$DIR/STATUS-$n.md"
+done
+printf '# q\n**ANSWERED**\n' > "$DIR/QUESTIONS-lane-b.md"
+"$H" done lane-a > "$SB/out" 2>&1; rc=$?
+check "done lane-a exits 0" [ "$rc" = 0 ]
+check "lane-a moved to done/" [ -f "$DIR/done/STATUS-lane-a.md" ]
+check "STATUS-lane-a.md is gone from the open folder" [ ! -e "$DIR/STATUS-lane-a.md" ]
+check "STATUS-lane-b stays open" [ -f "$DIR/STATUS-lane-b.md" ]
+check "STATUS-lane-a-2 stays open" [ -f "$DIR/STATUS-lane-a-2.md" ]
+check "a stamped sibling stays open" [ -f "$DIR/STATUS-lane-a-20261201-232547.md" ]
+check "lane-b's answered QUESTIONS stays" [ -f "$DIR/QUESTIONS-lane-b.md" ]
+check "nothing else reached done/" [ ! -e "$DIR/done/STATUS-lane-b.md" ]
+
 rm -rf -- "${SB:?}"
 echo
 if [ "$fail" = 0 ]; then echo "$pass checks: handover.sh"; else
