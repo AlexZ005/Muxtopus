@@ -180,14 +180,22 @@ check "a lane with an unanswered QUESTIONS file is not nudged" [ "$(heard nud | 
 check "..and the report says why" grep -q 'not nudged: its QUESTIONS file is unanswered' <<<"$(heard orch | tail -1)"
 rm -f "$HO/QUESTIONS-nud.md"
 # A lane at its context cap is told to checkpoint and stop, never to continue.
-for variant in last then-msq; do
+for variant in last then-msq top; do
   lane cap$variant listen; old_turn cap$variant 30; sleep 2; tree cap$variant orch
   printf '# cap\nresume here: x\nCHECKPOINT for relaunch\n' > "$HO/STATUS-cap$variant.md"
   [ "$variant" = then-msq ] && printf 'msq: 3 calls, 2 useful\n' >> "$HO/STATUS-cap$variant.md"
+  if [ "$variant" = top ]; then
+    { printf '# cap -- CHECKPOINT for relaunch (context cap reached)\n\nCHECKPOINT for relaunch\n'; for i in $(seq 1 30); do echo "log line $i"; done; } > "$HO/STATUS-cap$variant.md"
+  fi
   rm -f "$ST/reports"; pass
   check "cap ($variant): told to checkpoint and stop" grep -q 'Checkpoint and stop' <<<"$(heard cap$variant)"
   check "cap ($variant): never told to continue" bash -c "! grep -q 'Your background job' <<<\"\$(cat '$HOME/heard-cap$variant' 2>/dev/null)\""
 done
+# A CHECKPOINT mentioned as a past event deep in the file is not a cap marker.
+lane capmid listen; old_turn capmid 30; sleep 2; tree capmid orch
+{ printf '# capmid\n'; for i in $(seq 1 18); do echo "log line $i"; done; echo 'resumed after the CHECKPOINT at 01:00, continuing'; for i in $(seq 1 21); do echo "log line $i"; done; } > "$HO/STATUS-capmid.md"
+rm -f "$ST/reports"; pass
+check "past CHECKPOINT deep in the file: usual nudge" grep -q 'Your background job' <<<"$(heard capmid)"
 setkey WATCHDOG_NUDGE_STALLED off
 
 echo "== WATCHDOG_CLOSE_FINISHED (off by default)"
