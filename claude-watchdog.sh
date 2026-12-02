@@ -5648,7 +5648,8 @@ report_where() {
 
 # A lane at its context cap writes a CHECKPOINT line into its handover and
 # stops. A nudge that says "continue" would push it past the cap, so the
-# nudges ask: is the checkpoint line in the last ~8 lines (a trailing "msq:"
+# nudges ask: is the exact marker phrase "CHECKPOINT for relaunch"
+# (case-sensitive, as lanes write it) in the last ~8 lines (a trailing "msq:"
 # or similar line may follow it) or in the first ~5 (a lane that wrote it as
 # the title or a bare top line)? Deeper in the file the word is log prose
 # about a past event and does not count. 0 when it is.
@@ -5656,8 +5657,8 @@ CAP_MSG="[muxtopus] Your handover says you are at your context cap (CHECKPOINT).
 at_cap_checkpoint() {
   local f="$HANDOVERS/STATUS-$1.md"
   [ -n "$1" ] && [ -f "$f" ] || return 1
-  tail -n 8 "$f" 2>/dev/null | grep -qi 'CHECKPOINT' && return 0
-  head -n 5 "$f" 2>/dev/null | grep -qi 'CHECKPOINT'
+  tail -n 8 "$f" 2>/dev/null | grep -q 'CHECKPOINT for relaunch' && return 0
+  head -n 5 "$f" 2>/dev/null | grep -q 'CHECKPOINT for relaunch'
 }
 
 # THE OPT-IN NUDGE (WATCHDOG_NUDGE_STALLED). Once per stall episode: the
