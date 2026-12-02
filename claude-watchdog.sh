@@ -277,6 +277,17 @@ REPORT_E2E_MIN="${WATCHDOG_REPORT_E2E_MIN:-300}"
 # windows they would have opened under: the guard releases them by itself,
 # but only once somebody frees memory. 0 turns this report off.
 REPORT_MEM_MIN="${WATCHDOG_REPORT_MEM_MIN:-30}"
+# A SYSTEMD UNIT THAT KEEPS FAILING (units_pass): hosts.conf `watch_units`
+# names them, per host and for [local]; this many failed runs IN A ROW is
+# reported. MEASURED 2026-12-02: a lane host's 15-minute poll failed 196 runs
+# in a row over three days after a crash left its clone with empty refs, and
+# nothing told anybody -- the unit was "failed" between runs, which no pass
+# read. 4 is an hour of a 15-minute timer: one bad fetch is not a report.
+# 0 turns it off.
+REPORT_UNIT_FAILS="${WATCHDOG_REPORT_UNIT_FAILS:-4}"
+# The window (a tree slug) told about a failing unit; empty: the phone. A
+# unit has no lane, so there is no parent to find in the tree.
+REPORT_UNIT_PARENT="${WATCHDOG_REPORT_UNIT_PARENT:-}"
 # OPT-IN, LIKE EVERY POWER HERE THAT STARTS A TURN NOBODY ASKED FOR: a
 # stalled lane is sent one short line, once per stall episode.
 NUDGE_STALLED="${WATCHDOG_NUDGE_STALLED:-off}"
@@ -5586,6 +5597,28 @@ report_collect() {
       done
     fi
   fi
+  # The watched units (units_pass). A file older than UNITS_STALE_MIN is a
+  # host that has not answered since: what it said then is not judged now.
+  if [ "${REPORT_UNIT_FAILS:-0}" -gt 0 ] 2>/dev/null; then
+    local uh uf un ufails ufirst uok uerr urun
+    for uh in local $(lane_hosts); do
+      uf="$(units_file "$uh")"
+      [ -f "$uf" ] && [ -n "$(find "$uf" -mmin -"$UNITS_STALE_MIN" 2>/dev/null)" ] || continue
+      while IFS=$'\t' read -r un ufails ufirst uok uerr urun; do
+        case "$ufails" in ''|*[!0-9]*) continue ;; esac
+        [ "$ufails" -ge "$REPORT_UNIT_FAILS" ] || continue
+        d="failed $ufails runs in a row on $uh"
+        [ "$ufirst" != - ] && d+=" since $(date -d "@$ufirst" '+%m-%d %H:%M' 2>/dev/null)"
+        if [ "$uok" != - ]; then d+=" (last success $(date -d "@$uok" '+%m-%d %H:%M' 2>/dev/null))"
+        else d+=" (no success in the journal's last $UNITS_DAYS days)"; fi
+        [ -n "$uerr" ] && [ "$uerr" != - ] && d+=": ${uerr:0:160}"
+        case "$urun" in ''|-|*[!0-9]*) ;; *) d+="; a run is under way since $(date -d "@$urun" '+%m-%d %H:%M' 2>/dev/null)" ;; esac
+        # The key carries the first failure, so a unit that recovers and
+        # fails again later is a new problem, said at once.
+        report_add unit "unit:$uh:$un:$ufirst" "$un" "" "$REPORT_UNIT_PARENT" 0 "$d"
+      done < "$uf"
+    done
+  fi
   return 0
 }
 
@@ -5920,7 +5953,7 @@ report_close() {
 # (MUXTOPUS_NOTIFY_DONE, _WAITING, _STRANDED), and a second message for the
 # same news is noise -- on this box, four lanes stranded for weeks would have
 # been one message an hour, forever.
-report_phone_kind() { case "$1" in stalled|limit|e2e|memory|lost-again) return 0 ;; esac; return 1; }
+report_phone_kind() { case "$1" in stalled|limit|e2e|memory|lost-again|unit) return 0 ;; esac; return 1; }
 
 # Once a pass, after the states and the schedules are judged.
 report_pass() {
@@ -6096,7 +6129,7 @@ report_health() {
     else
       state="next pass"
     fi
-    rows+="$kind"$'\t'"$name"$'\t'"${hcol:+$(case "$pane" in *:%*) echo "${pane%%:*}" ;; *) echo local ;; esac)}"$'\t'"${parent:--}"$'\t'"$(dur_hm $(( now - first )))"$'\t'"$state"$'\t'"$detail"$'\n'
+    rows+="$kind"$'\t'"$name"$'\t'"${hcol:+$(case "$kind:$pane" in unit:*) key="${key#unit:}"; echo "${key%%:*}" ;; *:*:%*) echo "${pane%%:*}" ;; *) echo local ;; esac)}"$'\t'"${parent:--}"$'\t'"$(dur_hm $(( now - first )))"$'\t'"$state"$'\t'"$detail"$'\n'
     n=$(( n + 1 ))
   done <<<"$REPORT_ROWS"
   if [ "$n" = 0 ]; then
@@ -6392,6 +6425,71 @@ host_handoff() {
   tree_record "$slug" "$parent" "$h:-" "$h:-" "$f"
   log "schedule $name: handed to $h (its watchdog opens the window) slug=$slug${parent:+ parent=$parent} -- ${why:-due}"
   return 0
+}
+
+# THE WATCHED UNITS: for each systemd unit hosts.conf names in `watch_units`
+# ([local] for this machine, a lane host's section for that host), how many
+# runs IN A ROW have failed, read from that machine's user journal. One line a
+# unit into units.tsv -- $STATE_DIR/units.tsv here, $HOSTS_DIR/<host>/ for a
+# host -- which report_collect reads, so --health answers from it too:
+#   unit <TAB> failed-in-a-row <TAB> first-failure <TAB> last-success <TAB> last error line <TAB> running-since
+# Times are epochs or `-`. A run is systemd's own verdict on it: "Failed with
+# result" is a failure, "Deactivated successfully" or "Finished" a success,
+# which resets the count. The error is the last line the run itself wrote that
+# reads like one (git's `fatal:` beats its `error:` summary only by coming
+# first, so the last `fatal:`, else the last `error`, else the exit line).
+# RUNNING-SINCE is a run started and not yet judged: the count is still the
+# last finished runs', and the report says one is under way -- the poll this
+# was written for runs for hours once its fetch works again, and "failed 196
+# runs" with nothing more would read as still broken.
+# POSIX sh and awk, because a Mac runs it in zsh; a machine with no
+# journalctl gets a row of `-`, which reports nothing -- not a zero, which
+# would read as "fine".
+UNITS_EVERY_MIN=5     # the journal is read this often, not every pass
+UNITS_STALE_MIN=30    # a units.tsv older than this is not judged
+UNITS_DAYS=7          # how far back the journal is read
+UNITS_PROBE='for u in "$@"; do
+  case "$u" in *.*) svc="$u" ;; *) svc="$u.service" ;; esac
+  if ! command -v journalctl >/dev/null 2>&1; then printf "%s\t-\t-\t-\tno journalctl\t-\n" "$u"; continue; fi
+  journalctl --user -u "$svc" -o short-unix --no-pager --since "-'"$UNITS_DAYS"' days" 2>/dev/null | awk -v u="$u" -v svc="$svc" '"'"'
+    { t = int($1); p = $3; sub(/\[.*/, "", p); sub(/:$/, "", p); m = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", m)
+      if (p != "systemd") { last = m; if (m ~ /^fatal:/) fat = m; else if (m ~ /[Ee]rror/) er = m; next }
+      if (index(m, "Starting ") == 1) { last = ""; fat = ""; er = ""; ex = ""; run = t; next }
+      if (index(m, svc ": Main process exited") == 1 || index(m, svc ": Control process exited") == 1) { ex = m; next }
+      if (index(m, svc ": Failed with result") == 1) {
+        if (!n) first = t; n++; run = 0; err = fat != "" ? fat : (er != "" ? er : (ex != "" ? ex : last)); next }
+      if (index(m, svc ": Deactivated successfully") == 1 || index(m, "Finished ") == 1) { n = 0; first = 0; ok = t; err = ""; run = 0 } }
+    END { gsub(/\t/, " ", err); printf "%s\t%d\t%s\t%s\t%s\t%s\n", u, n, first ? first : "-", ok ? ok : "-", err != "" ? err : "-", run ? run : "-" }'"'"'
+done'
+
+units_file() { if [ "$1" = local ]; then printf '%s' "$STATE_DIR/units.tsv"; else printf '%s' "$HOSTS_DIR/$1/units.tsv"; fi; }
+
+units_pass() {
+  local h units bad f u ok
+  [ "$DRY" = 1 ] && return 0
+  [ "${REPORT_UNIT_FAILS:-0}" -gt 0 ] 2>/dev/null || return 0
+  for h in local $(lane_hosts); do
+    f="$(units_file "$h")"
+    # A unit name goes on a command line, over ssh too: only the characters
+    # systemd allows in one, and anything else is dropped with a log line.
+    units=""; bad=""
+    for u in $(mux_host_get "$h" watch_units | tr ',' ' '); do
+      if [[ "$u" =~ ^[A-Za-z0-9@_.:-]+$ ]]; then units+=" $u"; else bad+=" '$u'"; fi
+    done
+    if [ -z "$units" ]; then rm -f "$f"; continue; fi
+    [ -f "$f" ] && [ -n "$(find "$f" -mmin -"$UNITS_EVERY_MIN" 2>/dev/null)" ] && continue
+    # Said when the journal is read, not every pass.
+    [ -n "$bad" ] && log "watch_units for $h:$bad not a unit name, skipped"
+    mkdir -p "${f%/*}"
+    if [ "$h" = local ]; then
+      # shellcheck disable=SC2086 # the names were checked above
+      timeout 60 sh -c "$UNITS_PROBE" sh $units > "$f.tmp" 2>/dev/null; ok=$?
+    else
+      host_up "$h" && mux_host_ssh "$h" || continue
+      timeout 60 "${MUX_HOST_SSH[@]}" "sh -s --$units" <<<"$UNITS_PROBE" > "$f.tmp" 2>/dev/null; ok=$?
+    fi
+    if [ "$ok" = 0 ] && [ -s "$f.tmp" ]; then mv "$f.tmp" "$f"; else rm -f "$f.tmp"; log "watch_units on $h: the journal could not be read (rc $ok)"; fi
+  done
 }
 
 # EVERY PASS, for each lane host that answers: its status, tree and stats
@@ -6880,6 +6978,7 @@ pass() {
   mv "$tmp" "$STATUS"
   # The other hosts' lanes, before anything below judges or reports them.
   hosts_pass
+  units_pass
   # The resumes the scan queued, served as a wave -- before the launches, so
   # a fresh resume's entry is launched in this same pass when the gate allows.
   budget_resume_wave "$msg"

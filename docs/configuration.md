@@ -38,6 +38,8 @@ The same keys mean the same thing in all of them; the per-account files only nar
 | `WATCHDOG_REPORT_REPEAT_MIN` | `60` | minutes before a problem that still holds is reported again; a new one is reported at once |
 | `WATCHDOG_REPORT_E2E_MIN` | `300` | minutes an e2e slot may be held before the holding lane's parent is told; `0` never |
 | `WATCHDOG_REPORT_MEM_MIN` | `30` | minutes the memory guard may hold entries before the windows they would open under are told; `0` never |
+| `WATCHDOG_REPORT_UNIT_FAILS` | `4` | failed runs in a row of a systemd unit named in `hosts.conf` [`watch_units`](watchdog.md#failing-units) before it is reported; `0` never |
+| `WATCHDOG_REPORT_UNIT_PARENT` | *(empty)* | the window (its tree slug) a [failing unit](watchdog.md#failing-units) is reported to; empty: the phone |
 | `WATCHDOG_NUDGE_STALLED` | `off` | `on`: a stalled lane is typed one line, once per stall — its background job has ended, read its log and continue. Never a lane whose QUESTIONS file is unanswered; held by the budget cap like a launch |
 | `WATCHDOG_DONE_NUDGE` | `5` | `off`, or minutes: a run wrapped in `mux-done run` that ended this long ago, in a window that has been idle at its prompt since before it ended (so its task notification never arrived), is typed the run's summary line, once. Same gates as the stall nudge |
 | `WATCHDOG_LOST_RUN_NUDGE` | `on` | `on`: a run wrapped in `mux-done run` whose process is gone with no result (Claude Code's low-memory reaper stops idle sessions' background shells) is typed into its lane as one line asking it to requeue the same command, once more after 30 minutes; a label lost twice is reported to the parent. `off` types nothing; `--health` still lists it |
