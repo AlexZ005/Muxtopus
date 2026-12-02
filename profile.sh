@@ -134,6 +134,8 @@ WATCHDOG_REPORT=on
 WATCHDOG_REPORT_REPEAT_MIN=60
 WATCHDOG_REPORT_E2E_MIN=300
 WATCHDOG_REPORT_MEM_MIN=30
+WATCHDOG_REPORT_UNIT_FAILS=4
+WATCHDOG_REPORT_UNIT_PARENT=
 WATCHDOG_NUDGE_STALLED=off
 WATCHDOG_CLOSE_FINISHED=off
 WATCHDOG_DONE_NUDGE=5
@@ -448,6 +450,9 @@ mux_key_help() {
     WATCHDOG_REPORT_E2E_MIN) echo "Minutes an e2e slot may be held before its lane's parent is told. 0: never." ;;
     WATCHDOG_REPORT_MEM_MIN) echo "Minutes the memory guard may hold entries before the windows they would"
                             echo "open under are told. 0: never." ;;
+    WATCHDOG_REPORT_UNIT_FAILS) echo "Failed runs in a row of a unit hosts.conf names in watch_units before it"
+                            echo "is reported. 0: never." ;;
+    WATCHDOG_REPORT_UNIT_PARENT) echo "The window (its tree slug) told about a failing unit. Empty: the phone." ;;
     WATCHDOG_NUDGE_STALLED) echo "on|off. on: a stalled lane is typed one line, once per stall: its"
                             echo "background job has ended, read its log and continue. Never a lane with"
                             echo "an unanswered QUESTIONS file, and held by the budget cap like a launch." ;;

@@ -27,6 +27,19 @@ def _minutes(v: str) -> str:
     return "whole minutes, or empty for the default (got %r)" % v
 
 
+def _runs(v: str) -> str:
+    if v == "" or v.isdigit():
+        return ""
+    return "a whole number of runs, or empty for the default (got %r)" % v
+
+
+def _slug(v: str) -> str:
+    """A window's tree slug -- a lane name: letters, digits, '-', '_' and '.'."""
+    if v == "" or all(c.isalnum() or c in "-_." for c in v):
+        return ""
+    return "a window's slug (letters, digits, - _ .), or empty for the phone (got %r)" % v
+
+
 def _off_or_minutes(v: str) -> str:
     if v in ("", "off") or v.isdigit():
         return ""
@@ -52,6 +65,12 @@ REPORT_KEYS: dict[str, dict] = {
     "WATCHDOG_REPORT_MEM_MIN": {
         "label": "Report entries memory-held over (minutes)", "kind": "text", "check": _minutes,
         "default": "30", "hint": "told to the windows they would open under; 0 off"},
+    "WATCHDOG_REPORT_UNIT_FAILS": {
+        "label": "Report a watched unit failed in a row (runs)", "kind": "text", "check": _runs,
+        "default": "4", "hint": "hosts.conf watch_units; 0 off"},
+    "WATCHDOG_REPORT_UNIT_PARENT": {
+        "label": "Report failing units to (window)", "kind": "text", "check": _slug,
+        "default": "", "hint": "a window's slug; empty: the phone"},
     "WATCHDOG_NUDGE_STALLED": {
         "label": "Nudge a stalled lane", "kind": "onoff", "default": "off",
         "hint": "one line, once per stall: its job ended, read the log, continue"},

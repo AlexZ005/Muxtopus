@@ -175,6 +175,7 @@ Every state on this page is published, and the dashboard draws it — for a pers
 | `finished` | the state is `done` and the window is still open | once |
 | `e2e` | an `e2e-slot` run has held a slot longer than `WATCHDOG_REPORT_E2E_MIN` (300 min). Timed from when the run's command started, not from when it began queueing | yes |
 | `memory` | the [memory guard](#the-memory-guard) has held entries longer than `WATCHDOG_REPORT_MEM_MIN` (30 min); told to the window each held entry would open under | yes |
+| `unit` | a systemd unit named in `hosts.conf` `watch_units` has failed `WATCHDOG_REPORT_UNIT_FAILS` (4) runs in a row ([failing units](#failing-units)); told to `WATCHDOG_REPORT_UNIT_PARENT`, else the phone | yes |
 
 The line reads like this, and says it is not the owner speaking:
 
@@ -185,10 +186,30 @@ MUXTOPUS watchdog (00:12), a machine report for theprototype-41, not the owner: 
 - **Deduped per (kind, window)** in `reports` in the state directory; a problem still true is said again after `WATCHDOG_REPORT_REPEAT_MIN` (60), with `(still, since HH:MM)`. One that ends is forgotten, and comes back as new.
 - **Typed** with `send-keys -l` and then a separate `Enter`: text and Enter in one call stay unsent in the prompt (measured 2026-10-11).
 - **Never into a parent that cannot take it**: one at a question prompt (the Enter would answer it), at a limit, `queued`, `paused` or `resume due` (a typed line would start a turn the budget is being saved from), an opted-out session, a parent whose window is gone — including one whose recorded pane now belongs to another window, as it can after a tmux restart reissues pane ids — or any parent while the watchdog is disarmed or in `--dry-run`, which prints `WOULD-REPORT` instead. A **working** parent is fine: Claude Code queues a line typed during a turn.
-- **Otherwise the phone**, through the [notification channel](notifications.md), for the kinds the phone has not already heard: `stalled`, `limit`, `e2e`, `memory`. `finished`, `prompt` and `stranded` have alerts of their own (`MUXTOPUS_NOTIFY_DONE`, `_WAITING`, `_STRANDED`), so with no parent they are only logged.
+- **Otherwise the phone**, through the [notification channel](notifications.md), for the kinds the phone has not already heard: `stalled`, `limit`, `e2e`, `memory`, `unit`. `finished`, `prompt` and `stranded` have alerts of their own (`MUXTOPUS_NOTIFY_DONE`, `_WAITING`, `_STRANDED`), so with no parent they are only logged.
 - `WATCHDOG_REPORT=notify-only` sends everything to the phone and types into no pane; `off` reports nothing (the states are still published).
 
 **`--health`** asks the same questions once, reads what the last pass published, sends nothing and writes nothing: a table of KIND, WINDOW, PARENT, how long, when it was reported (or `in 9m`, or `phone has it`), and the detail — plus a line when the daemon itself has stopped passing. It exits 1 while anything is wrong and prints `all good` and exits 0 when nothing is, so an orchestrator or a cron line can ask it.
+
+### Failing units
+
+A timer that fails every run is "failed" between runs and silent otherwise: no lane stalls, no window waits, and nothing above sees it. So a machine's own services can be named in `hosts.conf`, per host, with `[local]` for this machine:
+
+```
+[local]
+watch_units = backup-poll
+
+[pc]
+watch_units = nightly-fetch, sync-probe.service
+```
+
+Every five minutes the watchdog reads each one's user journal on that machine (`journalctl --user -u <unit>`, the last 7 days, over the host's ssh like the rest of its pass) and counts the runs that failed **in a row**: systemd's own `Failed with result` is a failure, `Deactivated successfully` or `Finished` a success, which resets the count. At `WATCHDOG_REPORT_UNIT_FAILS` (4, an hour of a 15-minute timer) it is a `unit` report:
+
+```
+unit nightly-fetch: failed 196 runs in a row on pc since 11-29 17:19 (last success 11-29 16:50): fatal: bad object refs/remotes/origin/main
+```
+
+The line names the last error the run wrote (a `fatal:` first, then an `error`, then the exit line), and says when a run is under way, so a unit that was just fixed reads as fixed-and-running, not as still broken. It goes to `WATCHDOG_REPORT_UNIT_PARENT` (a window's tree slug) when that window can hear it, else to the phone, and is repeated like the others; one that recovers and fails again later is new. `--health` lists it with the host. A machine without `journalctl` (a Mac) reports nothing for its units, and a host that has not answered for 30 minutes is not judged on what it said before.
 
 ### Two opt-in actions
 

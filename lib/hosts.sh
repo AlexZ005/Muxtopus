@@ -21,10 +21,11 @@
 #   lanes = 4                   # lanes it may run at once (docs/pc-host.md, lanes on the pc host)
 #   lane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty   # extra environment for its lanes
 #   lane_env_optout = pushes from this host           # a brief with this line gets none
+#   watch_units = nightly-fetch, sync-probe   # systemd user units whose failed runs in a row are reported
 #
 # A section named [local] is THIS machine: only lane_env / lane_env_optout
-# mean anything there (claude-watchdog.sh, lane_env), and it is never a host
-# to ssh to.
+# and watch_units mean anything there (claude-watchdog.sh, lane_env and
+# units_pass), and it is never a host to ssh to.
 #
 # WHY A FILE OF ITS OWN AND NOT config KEYS. muxtopus is published, and its
 # config keys have defaults written in the repository; an address, a user
