@@ -196,6 +196,15 @@ lane capmid listen; old_turn capmid 30; sleep 2; tree capmid orch
 { printf '# capmid\n'; for i in $(seq 1 18); do echo "log line $i"; done; echo 'resumed after the CHECKPOINT at 01:00, continuing'; for i in $(seq 1 21); do echo "log line $i"; done; } > "$HO/STATUS-capmid.md"
 rm -f "$ST/reports"; pass
 check "past CHECKPOINT deep in the file: usual nudge" grep -q 'Your background job' <<<"$(heard capmid)"
+# (f) a "no checkpoint yet" note near the top and (g) lowercase prose in the tail are not markers.
+lane capf listen; old_turn capf 30; sleep 2; tree capf orch
+printf '# capf\nresume here: x\n(r3: no checkpoint yet)\n' > "$HO/STATUS-capf.md"
+rm -f "$ST/reports"; pass
+check "'no checkpoint yet' in line 3: usual nudge" grep -q 'Your background job' <<<"$(heard capf)"
+lane capg listen; old_turn capg 30; sleep 2; tree capg orch
+{ printf '# capg\n'; for i in $(seq 1 20); do echo "log line $i"; done; echo 'will write a checkpoint when near the cap'; } > "$HO/STATUS-capg.md"
+rm -f "$ST/reports"; pass
+check "lowercase checkpoint prose in the tail: usual nudge" grep -q 'Your background job' <<<"$(heard capg)"
 setkey WATCHDOG_NUDGE_STALLED off
 
 echo "== WATCHDOG_CLOSE_FINISHED (off by default)"
