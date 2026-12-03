@@ -5680,13 +5680,18 @@ report_where() {
 }
 
 # A lane at its context cap writes a CHECKPOINT line into its handover and
-# stops. A nudge that says "continue" would push it past the cap, so the
-# nudges ask: is the exact marker phrase "CHECKPOINT for relaunch"
+# stops, on purpose: a fresh window is relaunched from that handover. ANY
+# text typed into it starts a turn in the oversized context it stopped to
+# leave -- "continue" pushed it past the cap, and so did the "checkpoint and
+# stop" this used to type instead (the lane resumed, re-read its whole
+# context to obey, and went on). So it is never typed into: the stall
+# becomes one `checkpoint <slug>` line to its parent (report_pass), and the
+# lost-notification nudge passes it by (done_pass). The test: is the exact
+# marker phrase "CHECKPOINT for relaunch"
 # (case-sensitive, as lanes write it) in the last ~8 lines (a trailing "msq:"
 # or similar line may follow it) or in the first ~5 (a lane that wrote it as
 # the title or a bare top line)? Deeper in the file the word is log prose
 # about a past event and does not count. 0 when it is.
-CAP_MSG="[muxtopus] Your handover says you are at your context cap (CHECKPOINT). Checkpoint and stop: save your state, make sure the handover is current, and stop. Do not continue your brief; a fresh window picks it up."
 at_cap_checkpoint() {
   local f="$HANDOVERS/STATUS-$1.md"
   [ -n "$1" ] && [ -f "$f" ] || return 1
@@ -5715,7 +5720,7 @@ report_nudge() {
   if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text"; then
     NUDGE_WHY="no longer at its prompt"; return 1
   fi
-  msg="$NUDGE_MSG"; at_cap_checkpoint "$lane" && msg="$CAP_MSG"
+  msg="$NUDGE_MSG"
   report_type "$pane" "$msg" || { NUDGE_WHY="send-keys failed"; return 1; }
   [ "$BUDGET" = on ] && budget_started nudge "$lane"
   log "nudged $name (pane $pane): stalled, WATCHDOG_NUDGE_STALLED=on"
@@ -5753,6 +5758,7 @@ done_pass() {
       case "$st" in idle|stalled|stranded|orchestrating) ;; *) continue ;; esac
       [ "${RP_OPT[$pane]-0}" = 1 ] && continue
       [[ ",${RP_TAGS[$pane]-}," == *",asking,"* ]] && continue
+      at_cap_checkpoint "$lane" && continue
       if [ "$BUDGET" = on ]; then
         prio="${TAG_PRIO[$lane]-p1}"
         budget_gate "$prio" 0 || continue
@@ -5760,7 +5766,6 @@ done_pass() {
       text="$(pane_tmux "$pane" capture-pane -p 2>/dev/null)" || continue
       if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text"; then continue; fi
       text="[muxtopus] A background run of yours finished $(dur_hm "$age") ago and this window has been idle since, so its notification looks lost: $(head -c 500 "$m" | tr '\n\t' '  '). Read its output, then continue from your handover's next step."
-      at_cap_checkpoint "$lane" && text="$CAP_MSG"
       report_type "$pane" "$text" || continue
       mv -f "$m" "$m.nudged"
       [ "$BUDGET" = on ] && budget_started nudge "$lane"
@@ -5953,7 +5958,7 @@ report_close() {
 # (MUXTOPUS_NOTIFY_DONE, _WAITING, _STRANDED), and a second message for the
 # same news is noise -- on this box, four lanes stranded for weeks would have
 # been one message an hour, forever.
-report_phone_kind() { case "$1" in stalled|limit|e2e|memory|lost-again|unit) return 0 ;; esac; return 1; }
+report_phone_kind() { case "$1" in stalled|limit|e2e|memory|lost-again|unit|checkpoint) return 0 ;; esac; return 1; }
 
 # Once a pass, after the states and the schedules are judged.
 report_pass() {
@@ -5976,6 +5981,16 @@ report_pass() {
     # A run lost once is the lane's to requeue: lost_pass has told it.
     [ "$kind" = lost ] && continue
     due=""; nudged=""
+    # A LANE AT ITS CONTEXT CAP (at_cap_checkpoint) is idle because it
+    # stopped for a fresh relaunch, not because it lost its way: it is not
+    # nudged, whatever WATCHDOG_NUDGE_STALLED says, and its parent -- the one
+    # that relaunches it -- hears `checkpoint <slug>` once, never repeated.
+    if { [ "$kind" = stalled ] || [ "$kind" = stranded ]; } && [ "$name" != - ] \
+       && at_cap_checkpoint "$(lane_slug_of "$name")"; then
+      [ -n "$last" ] && continue
+      name="$(lane_slug_of "$name")"; kind=checkpoint
+      detail="stopped at its context cap (its handover says CHECKPOINT for relaunch); not nudged -- relaunch it fresh from its handover"
+    fi
     # THE NUDGE, before the report, so the report can say it happened.
     if { [ "$kind" = stalled ] || [ "$kind" = stranded ]; } && [ "$NUDGE_STALLED" = on ] && [ "$DRY" != 1 ] && [ -n "$pane" ]; then
       if [ -z "${first_of[nudge:$key]+x}" ]; then
