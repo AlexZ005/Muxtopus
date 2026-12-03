@@ -86,7 +86,7 @@ bash tests/test_notify_*.sh           # the notify half, against a fake Telegram
 | Settings ▸ Reports ▸: the knobs' refusals, their defaults said, the two that are off reading off | `tests/test_reports_menu.py` | yes |
 | the TAGS column, the new states' words and colours, the phone's words and who may be typed into | `tests/test_window_tags_view.py` | yes |
 | `mux-lint` (schedule front matter, profile.sh) and the hook that runs it; the watchdog's leading-`---` fix; `mux-done`'s marker and `WATCHDOG_DONE_NUDGE`; `mux-send`'s retries and refusals; `e2e-slot --pc-first` | `tests/test_pipeline_tools.sh` | no — local |
-| `lane-dev`: start, stop, refusals, the idle watcher, no inherited descriptors; `e2e-slot --dev` | `tests/test_lane_dev.sh` | no — local |
+| `lane-dev`: start, stop, refusals, the idle watcher, no inherited descriptors (a slot's lock is free once the slot ends, the server still serving); `e2e-slot --dev`; runs on Linux and macOS | `tests/test_lane_dev.sh` | no — local |
 | `install.sh` links `lane-dev` and `e2e-slot`, never over a file of yours | `tests/test_install_lanetools.sh` | no — local |
 | what is pasted: a `template:` on either type, then the body, then the footer; every placeholder resolved | `tests/test_sched_template.sh` | no — local |
 | `install.sh`: one line per tool, and the fetched python (checked, unpacked, never on PATH) | `tests/test_install_python.sh` | no — local |
