@@ -1049,6 +1049,26 @@ usage_val() {
   awk -F'\t' -v k="$1" '$1==k{print $2; exit}' "$USAGE" 2>/dev/null
 }
 
+# THE CONTROLLER'S READING, for a host on the same account. hosts_pass pushes
+# the controller's usage.tsv here as usage-controller.tsv (hosts.conf `usage =
+# controller` in that host's section). When THIS host's own probe has failed
+# ("no usage panel appeared") its usage.tsv ages out, and a host that kept
+# believing a six-day-old week=100% held every launch. usage_pick makes
+# usage_val read the pushed file when it is fresher than the own one; the own
+# file stays the only one the probe writes.
+USAGE_OWN="$USAGE"
+usage_pick() {
+  local own pushed="$STATE_DIR/usage-controller.tsv" a b
+  USAGE="$USAGE_OWN"
+  [ -f "$pushed" ] || return 0
+  a="$(awk -F'\t' '$1=="at"{print $2; exit}' "$USAGE_OWN" 2>/dev/null)"
+  b="$(awk -F'\t' '$1=="at"{print $2; exit}' "$pushed" 2>/dev/null)"
+  case "$b" in ''|*[!0-9]*) return 0 ;; esac
+  case "$a" in ''|*[!0-9]*) a=0 ;; esac
+  [ "$b" -gt "$a" ] && USAGE="$pushed"
+  return 0
+}
+
 # DOES THIS ACCOUNT HAVE A 5-HOUR LIMIT AT ALL? claude-usage.sh writes
 # `session_limit none` when /usage shows the week block and no session block
 # -- a normal, lasting state for some accounts, judged afresh on every read.
@@ -1449,7 +1469,20 @@ sched_dep_state() {
       "$(ago_hm "$HANDOVERS/STATUS-$dep.md")" "$dep"
     return 1
   fi
+  # ONLY A LANE THIS SCHEDULE LAUNCHED COUNTS. tree_adopt records any window
+  # named like a slug as "(adopted)": an unrelated old window with the name
+  # of the dependency must not hold -- or release -- a chain.
+  if [ "$(tree_field "$dep" 6)" = "(adopted)" ]; then
+    printf 'nothing launched it (an open window of that name is not its lane), and there is no handover for it'
+    return 1
+  fi
   wid="$(tree_field "$dep" 3)"
+  case "$wid" in
+    *:*)
+      # Handed to another host: the row's window is "<host>:-" until that
+      # host's tree arrives, and is never a local window. Not exited.
+      printf 'it runs on %s and its handover is not marked done' "${wid%%:*}"; return 1 ;;
+  esac
   if [ -n "$wid" ]; then
     if tree_live_windows | grep -qxF "$wid"; then
       printf 'its window %s is still open and it has written no handover' "$wid"; return 1
@@ -1958,6 +1991,10 @@ budget_week() {
   wp="$(usage_val week_pct)"; wp="${wp%%.*}"
   wr="$(usage_val week_reset)"
   case "$wp" in ''|*[!0-9]*) wp="" ;; esac
+  # A BLIND READING NEVER HOLDS BY ITSELF: a week figure older than
+  # WATCHDOG_USAGE_STALE (or with no stamp) is dropped, so a probe that has
+  # failed for days cannot keep a week=100% in force.
+  case "$(usage_age_min)" in -1) wp="" ;; *) [ "$(usage_age_min)" -gt "$USAGE_STALE" ] && wp="" ;; esac
   e=""
   if [ -n "$wr" ]; then
     # "Oct 10, 16:59" carries no year: a date more than eight days behind
@@ -2053,6 +2090,7 @@ budget_check() {
   BG_WAVED="$(awk -F'\t' -v t=$(( now - BG_WAVE_MIN * 60 )) '$1 + 0 > t && ($2 == "wave" || $2 == "resume") {n++} END {print n+0}' "$BUDGET_STARTS" 2>/dev/null)"
   BG_WAVED="${BG_WAVED:-0}"
 
+  usage_pick
   budget_week "$now"
   BG_EST=""; BG_EST_SRC=""; BG_BLIND=""; BG_RATE=0; BG_RATE_SRC=""; BG_EXHAUST_AT=""
   sp="$(usage_val session_pct)"; sp="${sp%%.*}"
@@ -4290,6 +4328,12 @@ sched_check_one() {
   fi
   pwarn="$(sched_placeholder_warn "$f")"
   [ -n "$pwarn" ] && printf '  %-14s %s\n' WARNING "$pwarn"
+  # A NEW ENTRY WHOSE SLUG IS AN OPEN WINDOW'S NAME: the two are different
+  # lanes; `after:` follows the one this schedule launches, never the window.
+  if [ "$st" = pending ] && [ "$(tree_field "$slug" 6)" != "$(basename "$f")" ] \
+     && mux_tmux list-windows -a -F '#{window_name}' 2>/dev/null | sed 's/➥//g' | grep -qxF "$slug"; then
+    printf '  %-14s %s\n' WARNING "an open window is already named \"$slug\" and this schedule did not launch it; it is not this lane (set slug: to a different name, or close that window)"
+  fi
   resolved="$(sched_placeholders "$f" | paste -sd' ' -)"
   [ -n "$resolved" ] && kv placeholders "$resolved"
 
@@ -4414,6 +4458,7 @@ check_schedules() {
   SCHED_RAN=1
   local f now st type at cwd rc probe=0 after dep_ok prio waved why bheld=0 bwhy="" host
   local -a due=()
+  usage_pick
   now="$(date +%s)"
   : > "$SCHED_WHY.tmp"
   for f in "$SCHEDULES"/*.md; do
@@ -6350,9 +6395,11 @@ host_capacity() {
   return 0
 }
 
-# HAND AN ENTRY OVER. The copy is due NOW and carries no host and no after:
-# this daemon judged both, and the far one must neither hand it back nor wait
-# for a lane it cannot see. It is the far watchdog's launch from there on;
+# HAND AN ENTRY OVER. The copy is due NOW and carries no host: this daemon
+# judged it, and the far one must not hand it back. It KEEPS its after: --
+# the handovers are the same folder on both machines (muxhosts.py sync), so
+# the launching host checks the chain again right before it launches, and a
+# hold that lifts cannot start a whole chain at once. It is the far watchdog's launch from there on;
 # this entry is marked launched, with host: set, and the tree gets the row
 # its pane fills in once the far tree has it (hosts_pass).
 host_handoff() {
@@ -6367,7 +6414,7 @@ host_handoff() {
   awk -v at="$(date '+%Y-%m-%d %H:%M')" -v from="$(hostname -s 2>/dev/null || echo here)" '
     !hdr { print; next }
     /^---$/ { print "handed-from: " from; hdr = 0; print; next }
-    /^(host|after|status|at|launched|slug|lane-env): / { next }
+    /^(host|status|at|launched|slug|lane-env): / { next }
     { print }
     END { }
     BEGIN { hdr = 1 }' "$f" > "$tmp"
@@ -6510,6 +6557,11 @@ hosts_pass() {
     timeout 60 rsync -a -e "$rsh" "$tgt:$srel/status.tsv" "$tgt:$srel/tree.tsv" "$tgt:$srel/heartbeat" "$d/" 2>/dev/null
     timeout 60 rsync -a -e "$rsh" "$tgt:$strel/ledger.tsv" "$d/" 2>/dev/null
     host_probe "$h" >/dev/null 2>&1
+    # THE CONTROLLER'S USAGE READING goes to a host on the same account.
+    if [ "$(mux_host_get "$h" usage "")" = controller ] && [ -f "$USAGE_OWN" ]; then
+      timeout 60 rsync -a -e "$rsh" "$USAGE_OWN" "$tgt:$srel/usage-controller.tsv" >/dev/null 2>&1 \
+        || log "host $h: could not push the usage reading"
+    fi
     timeout 120 "$MUX_PYTHON" "$SCRIPT_DIR/muxhosts.py" sync "$h" "$MUX_HANDOVERS" "$d/handovers.manifest" \
       ${HOST_HOME:+--far-root "$(far_abs "$MUX_HANDOVERS")"} >> "$d/sync.log" 2>&1 || log "host $h: the handover sync failed (rc $?): $(tail -1 "$d/sync.log")"
     # Keep the log to its last thousand lines.
