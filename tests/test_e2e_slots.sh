@@ -127,6 +127,52 @@ check "dead first, live second: the live one (D)" [ "${out%%|*}" = D ]
 err="$(E2E_REMOTE="nonsense,host:12x" "$ES" -- true 2>&1 >/dev/null)"
 check "a malformed entry is said and ignored" bash -c "[ \"\$(grep -c 'ignoring remote slot' <<<'$err')\" = 2 ]"
 
+echo "== the 4090 pause: no remote slot while the flag is in force"
+RL="$T/runs.tsv"; export E2E_RUNS_FILE="$RL" E2E_PAUSE_FILE="$T/pause"; : > "$RL"
+export XDG_STATE_HOME="$T/state"
+printf 'MUXTOPUS_E2E_SLOTS=2\nMUXTOPUS_E2E_REMOTE=127.0.0.1:%s\n' "$HPORT" > "$MUXTOPUS_CONFIG"
+EP="$REPO/e2e-pause"
+check "status with no flag: not paused, rc 1" bash -c '! "$1" status >/dev/null' _ "$EP"
+"$EP" on --for 1h >/dev/null
+check "status says who and until when" bash -c '"$1" status | grep -q "^4090 paused by owner until [0-9][0-9]:[0-9][0-9]$"' _ "$EP"
+check "status --json is paused:true" bash -c '"$1" status --json | grep -q "\"paused\":true"' _ "$EP"
+out="$("$ES" -- bash -c "$show" 2>/dev/null)"
+check "paused: the run takes a LOCAL slot (A), not the remote one" [ "${out%%|*}" = A ] && [ -z "$(cut -d'|' -f2 <<<"$out")" ]
+check "..a WARN line in the run log names the pause" bash -c 'grep -P "\tWARN\t" "$1" | grep -q "4090 paused by owner until"' _ "$RL"
+"$EP" off
+out="$("$ES" -- bash -c "$show" 2>/dev/null)"
+check "off: the remote slot is back (C)" [ "${out%%|*}" = C ]
+printf 'until=%s\nby=owner\nstop=0\n' "$(( $(date +%s) - 5 ))" > "$E2E_PAUSE_FILE"
+out="$("$ES" -- bash -c "$show" 2>/dev/null)"
+check "an expired pause resumes by itself (C), the file is gone" [ "${out%%|*}" = C ] && [ ! -e "$E2E_PAUSE_FILE" ]
+check "..and a WARN says the pause ran out" grep -q "4090 resumed (pause ran out)" "$RL"
+"$EP" on --for until-resume --by gaming >/dev/null
+check "until-resume gaming: status names it" bash -c '"$1" status | grep -q "paused by gaming until the owner resumes"' _ "$EP"
+"$EP" off
+echo "-- a running remote run ends cleanly on stop-now; a pause alone leaves it"
+"$ES" -- bash -c 'exec sleep 30' >/dev/null 2>&1 & RP=$!
+sleep 1.5; "$EP" on --for 1h >/dev/null; sleep 4
+check "pause alone: the running run is still going" kill -0 "$RP"
+"$EP" stop; for _ in $(seq 1 10); do kill -0 "$RP" 2>/dev/null || break; sleep 1; done
+check "stop-now: the run is ended" bash -c '! kill -0 "$1" 2>/dev/null' _ "$RP"
+check "..and a WARN says so" grep -q "ended by the owner's stop-now" "$RL"
+wait "$RP" 2>/dev/null; "$EP" off
+unset E2E_PAUSE_FILE XDG_STATE_HOME
+
+echo "== the load guard: a busy host is skipped for a minute"
+printf 'MUXTOPUS_E2E_SLOTS=2\nMUXTOPUS_E2E_REMOTE=127.0.0.1:%s\n' "$HPORT" > "$MUXTOPUS_CONFIG"
+: > "$RL"
+echo '{"ok":true,"cpu_pct":95,"threads":32}' > "$T/www/json"
+out="$("$ES" -- bash -c "$show" 2>/dev/null)"
+check "remote CPU 95 %: the run takes a local slot (A)" [ "${out%%|*}" = A ]
+check "..a WARN says the load guard skipped the host" bash -c 'grep -P "\tWARN\t" "$1" | grep -q "load guard: 127.0.0.1:.* busy (load 95 of 100"' _ "$RL"
+check "E2E_LOAD_MAX=off: the same host is taken (C)" [ "$(E2E_LOAD_MAX=off "$ES" -- bash -c "$show" 2>/dev/null | cut -d'|' -f1)" = C ]
+check "E2E_LOAD_MAX=0.99: 95 % is under it (C)" [ "$(E2E_LOAD_MAX=0.99 "$ES" -- bash -c "$show" 2>/dev/null | cut -d'|' -f1)" = C ]
+echo '{"ok":true,"cpu_pct":20,"threads":32}' > "$T/www/json"
+check "remote CPU 20 %: the remote slot (C)" [ "$("$ES" -- bash -c "$show" 2>/dev/null | cut -d'|' -f1)" = C ]
+echo '{"ok":true}' > "$T/www/json"
+check "a server that says nothing about load is taken (C)" [ "$("$ES" -- bash -c "$show" 2>/dev/null | cut -d'|' -f1)" = C ]
+
 echo "== the run log: one line per run, WARN lines for a fall-back"
 RL="$T/runs.tsv"; export E2E_RUNS_FILE="$RL"; : > "$RL"
 printf 'MUXTOPUS_E2E_SLOTS=2\nMUXTOPUS_E2E_REMOTE=127.0.0.1:%s\nMUXTOPUS_E2E_REMOTE_GPU=d3d11\nMUXTOPUS_E2E_GPU_ALL=on\n' "$HPORT" > "$MUXTOPUS_CONFIG"

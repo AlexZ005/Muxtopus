@@ -170,6 +170,12 @@ cmd_probe() {
   host_up "$1"
 }
 
+# load <host>: "<loadavg1> <threads>" of the pc host, for e2e-slot's load guard (one short ssh call).
+cmd_load() {
+  mux_host_ssh "$1" || return 1
+  mux_host_master "$1" && timeout 15 "${MUX_HOST_SSH[@]}" 'read -r l _ < /proc/loadavg; echo "$l $(nproc)"' </dev/null
+}
+
 cmd_run() {
   local host="$1"; shift
   local dev_dir="" dev_port=""
@@ -360,6 +366,7 @@ cmd_run() {
 
 case "${1:-}" in
   probe) shift; cmd_probe "$@" ;;
+  load) shift; cmd_load "$@" ;;
   run) shift; cmd_run "$@" ;;
   *) echo "usage: e2e-pc.sh probe <host> | run <host> [--dev DIR PORT] -- cmd" >&2; exit 2 ;;
 esac
