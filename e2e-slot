@@ -88,7 +88,10 @@
 #   start WARN machine lane message
 # written when a configured remote or pc host does not answer, and when a run
 # then goes to another kind because of it ("remote host skipped -> local").
-# CrabOps reads this file to show which lanes used the PC, and how.
+# While a run is going, e2e-live/<pid>.tsv beside that file holds ONE line
+#   start pid slot kind where gpu lane command
+# (removed when the run ends; a reader checks the pid is alive). CrabOps reads
+# both to show which lanes use the PC, and how, right now and over the day.
 #
 # WSL ALIAS. A remote entry "wsl-host:PORT" means the Windows host a WSL guest
 # runs on: its address is the guest's default gateway, read when e2e-slot
@@ -353,7 +356,12 @@ run_logged() {
   done
   [ -n "$skipped" ] && [ "$kind" = local ] && warn_log "remote host skipped -> local: $skipped did not answer, this run (slot ${E2E_SLOT:-?}) uses the local browser"
   t0="$(iso)"; s0=$SECONDS
+  LIVE_FILE="$(dirname "$RUNS_FILE")/e2e-live/$$.tsv"
+  { mkdir -p "$(dirname "$LIVE_FILE")" && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$t0" "$$" "${E2E_SLOT:-?}" "$kind" "$(tabfree "$where")" "$gpu" \
+      "$(tabfree "$(lane_name)")" "$(tabfree "${*:1:20}" | cut -c1-80)" > "$LIVE_FILE"; } 2>/dev/null
+  trap 'rm -f "${LIVE_FILE:-}"' EXIT
   run "$@"; rc=$?
+  rm -f "$LIVE_FILE"
   runs_append "$t0"$'\t'"$(iso)"$'\t'"$((SECONDS - s0))"$'\t'"$MACHINE"$'\t'"$(tabfree "$(lane_name)")"$'\t'"${E2E_SLOT:-?}"$'\t'"$kind"$'\t'"$(tabfree "$where")"$'\t'"$gpu"$'\t'"$rc"$'\t'"$(tabfree "${*:1:20}" | cut -c1-80)"
   return "$rc"
 }

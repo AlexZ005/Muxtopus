@@ -143,6 +143,13 @@ check "--exclusive is logged too (every slot, local)" [ "$(awk -F'\t' '{print $6
 check "a dead remote host: a WARN for the host" grep -q $'\tWARN\t.*\tremote host 127.0.0.1:'"$DEAD"' does not answer' "$RL"
 check "..a WARN that the run went local" grep -q $'\tWARN\t.*remote host skipped -> local' "$RL"
 check "..and the run itself, kind local" [ "$(grep -v WARN "$RL" | cut -f7)" = local ]
+# live file: present while the run goes, gone after
+: > "$RL"; rm -rf "$T/e2e-live"; export E2E_RUNS_FILE="$T/runs.tsv"
+E2E_LANE=lane-v E2E_REMOTE="127.0.0.1:$HPORT" "$ES" -- bash -c 'cat "$1"/e2e-live/*.tsv > "$1/seen"' _ "$T" >/dev/null 2>&1
+check "while a run goes: its live line (pid, slot, kind, where, lane)" [ "$(awk -F'\t' '{print $3"|"$4"|"$5"|"$7}' "$T/seen")" = "C|remote|127.0.0.1:$HPORT|lane-v" ]
+check "..removed when it ends" [ -z "$(ls "$T/e2e-live" 2>/dev/null)" ]
+E2E_LANE=lane-v "$ES" --local -- bash -c 'kill -TERM $PPID; sleep 1' >/dev/null 2>&1
+check "..and when the e2e-slot is killed" [ -z "$(ls "$T/e2e-live" 2>/dev/null)" ]
 # rotation
 : > "$RL"; rm -f "$RL.1"; head -c 3000 /dev/zero | tr '\0' x > "$RL"
 E2E_RUNS_MAX=1000 "$ES" --local -- true >/dev/null 2>&1
