@@ -181,10 +181,10 @@ stop_watch() {
 # subshell -- read only when the environment does not say, and a broken or
 # missing profile.sh is the old two local slots, never an error.
 # shellcheck disable=SC1091
-{ IFS= read -r CFG_SLOTS; IFS= read -r CFG_REMOTE; IFS= read -r CFG_PREFER; IFS= read -r CFG_PC; IFS= read -r CFG_GPU; IFS= read -r CFG_GPU_ALL; } < <(
+{ IFS= read -r CFG_SLOTS; IFS= read -r CFG_REMOTE; IFS= read -r CFG_PREFER; IFS= read -r CFG_PC; IFS= read -r CFG_GPU; IFS= read -r CFG_GPU_ALL; IFS= read -r CFG_LOAD; } < <(
   . "$HERE/profile.sh" >/dev/null 2>&1
-  printf '%s\n%s\n%s\n%s\n%s\n%s\n' "${MUXTOPUS_E2E_SLOTS:-}" "${MUXTOPUS_E2E_REMOTE:-}" "${MUXTOPUS_E2E_PREFER:-}" "${MUXTOPUS_E2E_PC:-}" \
-    "${MUXTOPUS_E2E_REMOTE_GPU:-}" "${MUXTOPUS_E2E_GPU_ALL:-}" )
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "${MUXTOPUS_E2E_SLOTS:-}" "${MUXTOPUS_E2E_REMOTE:-}" "${MUXTOPUS_E2E_PREFER:-}" "${MUXTOPUS_E2E_PC:-}" \
+    "${MUXTOPUS_E2E_REMOTE_GPU:-}" "${MUXTOPUS_E2E_GPU_ALL:-}" "${MUXTOPUS_E2E_LOAD_MAX:-}" )
 N="${E2E_SLOTS:-$CFG_SLOTS}"
 case "$N" in ''|*[!0-9]*|0) N=2 ;; esac
 [ "$N" -gt 26 ] && N=26
@@ -325,6 +325,41 @@ pc_ok() {
   return 1
 }
 
+# THE LOAD GUARD: a remote or pc slot is handed out only while its host is not busy: the pc host's
+# loadavg over its threads (e2e-pc.sh load), the remote server's CPU % (cpu_pct in its /json, Windows has
+# no loadavg), both against MUXTOPUS_E2E_LOAD_MAX (E2E_LOAD_MAX for one run; default 0.8; off or 0 = no guard).
+# A busy host is skipped for a minute (the run takes another slot or waits) and a WARN says so, once per host.
+LOAD_MAX="${E2E_LOAD_MAX-$CFG_LOAD}"; LOAD_MAX="${LOAD_MAX:-0.8}"
+case "$LOAD_MAX" in off|0|-) LOAD_MAX="" ;; *[!0-9.]*) echo "e2e-slot: ignoring load limit '$LOAD_MAX' (want a number like 0.8, or off)" >&2; LOAD_MAX=0.8 ;; esac
+declare -A LOAD_UNTIL=() LOAD_FREE=()
+# prints "<used> <capacity>" in the same unit for one host, or nothing when it cannot say
+host_load() {
+  local kind="$1" who="$2" l n body
+  if [ "$kind" = pc ]; then
+    read -r l n < <("$PC_LIB" load "$who" 2>/dev/null) || return 0
+    [ -n "${l:-}" ] && [ -n "${n:-}" ] && echo "$l $n"
+  else
+    body="$(timeout 4 bash -c 'exec 3<>"/dev/tcp/$0/$1" || exit 1
+       printf "GET /json HTTP/1.0\r\nHost: %s\r\n\r\n" "$0" >&3; cat <&3' "${who%:*}" "${who##*:}" 2>/dev/null)" || return 0
+    l="$(sed -n 's/.*"cpu_pct":\([0-9][0-9]*\).*/\1/p' <<<"$body" | head -1)"
+    [ -n "$l" ] && echo "$l 100"
+  fi
+}
+load_busy() { # kind who -> 0 when over the limit (and says so once)
+  [ -n "$LOAD_MAX" ] || return 1
+  local key="$1:$2" used cap
+  [ "${LOAD_UNTIL[$key]:-0}" -gt "$SECONDS" ] && return 0
+  [ "${LOAD_FREE[$key]:-0}" -gt "$SECONDS" ] && return 1      # looked a moment ago: not busy
+  read -r used cap < <(host_load "$1" "$2") || return 1
+  [ -n "${used:-}" ] || return 1
+  if awk -v u="$used" -v c="$cap" -v m="$LOAD_MAX" 'BEGIN{exit !(u > m * c)}'; then
+    [ -n "${LOAD_UNTIL[$key]:-}" ] || { echo "e2e-slot: $2 is busy (load $used of $cap, limit $LOAD_MAX); asking again in a minute" >&2
+      warn_log "load guard: $2 busy (load $used of $cap > $LOAD_MAX x); waits a minute"; }
+    LOAD_UNTIL[$key]=$((SECONDS + 60)); return 0
+  fi
+  LOAD_UNTIL[$key]=0; LOAD_FREE[$key]=$((SECONDS + 15)); return 1
+}
+
 # The command's environment on a remote slot: the shim in NODE_OPTIONS (kept
 # beside whatever the caller had there) and the server to connect to. Only the
 # command gets it -- lane-dev's server is started from `run` without it.
@@ -461,8 +496,8 @@ while [ $SECONDS -lt $end ]; do
     exec {fd}>"$lock"
     # The lock first, then the health check: checking first would let two
     # waiters both see the host up and race for one slot, and is no cheaper.
-    if flock -n "$fd" && { [ -z "$hp" ] || remote_ok "$hp"; }; then
-      if [ -z "$pc" ] || pc_ok "$pc"; then
+    if flock -n "$fd" && { [ -z "$hp" ] || remote_ok "$hp"; } && { [ -z "$hp" ] || ! load_busy remote "$hp"; }; then
+      if { [ -z "$pc" ] || pc_ok "$pc"; } && { [ -z "$pc" ] || ! load_busy pc "$pc"; }; then
         LOCK_FDS=("$fd"); E2E_SLOT="$name" E2E_SLOT_REMOTE="$hp" E2E_SLOT_PC="$pc" run_logged "$@"; rc=$?; exec {fd}>&-
         if [ -n "$pc" ] && [ "$rc" = 76 ]; then PC_NOPE[$pc]=1; pcuntil=0; continue; fi
         exit $rc

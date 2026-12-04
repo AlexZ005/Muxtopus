@@ -159,6 +159,20 @@ check "..and a WARN says so" grep -q "ended by the owner's stop-now" "$RL"
 wait "$RP" 2>/dev/null; "$EP" off
 unset E2E_PAUSE_FILE XDG_STATE_HOME
 
+echo "== the load guard: a busy host is skipped for a minute"
+printf 'MUXTOPUS_E2E_SLOTS=2\nMUXTOPUS_E2E_REMOTE=127.0.0.1:%s\n' "$HPORT" > "$MUXTOPUS_CONFIG"
+: > "$RL"
+echo '{"ok":true,"cpu_pct":95,"threads":32}' > "$T/www/json"
+out="$("$ES" -- bash -c "$show" 2>/dev/null)"
+check "remote CPU 95 %: the run takes a local slot (A)" [ "${out%%|*}" = A ]
+check "..a WARN says the load guard skipped the host" bash -c 'grep -P "\tWARN\t" "$1" | grep -q "load guard: 127.0.0.1:.* busy (load 95 of 100"' _ "$RL"
+check "E2E_LOAD_MAX=off: the same host is taken (C)" [ "$(E2E_LOAD_MAX=off "$ES" -- bash -c "$show" 2>/dev/null | cut -d'|' -f1)" = C ]
+check "E2E_LOAD_MAX=0.99: 95 % is under it (C)" [ "$(E2E_LOAD_MAX=0.99 "$ES" -- bash -c "$show" 2>/dev/null | cut -d'|' -f1)" = C ]
+echo '{"ok":true,"cpu_pct":20,"threads":32}' > "$T/www/json"
+check "remote CPU 20 %: the remote slot (C)" [ "$("$ES" -- bash -c "$show" 2>/dev/null | cut -d'|' -f1)" = C ]
+echo '{"ok":true}' > "$T/www/json"
+check "a server that says nothing about load is taken (C)" [ "$("$ES" -- bash -c "$show" 2>/dev/null | cut -d'|' -f1)" = C ]
+
 echo "== the run log: one line per run, WARN lines for a fall-back"
 RL="$T/runs.tsv"; export E2E_RUNS_FILE="$RL"; : > "$RL"
 printf 'MUXTOPUS_E2E_SLOTS=2\nMUXTOPUS_E2E_REMOTE=127.0.0.1:%s\nMUXTOPUS_E2E_REMOTE_GPU=d3d11\nMUXTOPUS_E2E_GPU_ALL=on\n' "$HPORT" > "$MUXTOPUS_CONFIG"
