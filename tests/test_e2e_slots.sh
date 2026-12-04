@@ -127,6 +127,38 @@ check "dead first, live second: the live one (D)" [ "${out%%|*}" = D ]
 err="$(E2E_REMOTE="nonsense,host:12x" "$ES" -- true 2>&1 >/dev/null)"
 check "a malformed entry is said and ignored" bash -c "[ \"\$(grep -c 'ignoring remote slot' <<<'$err')\" = 2 ]"
 
+echo "== the run log: one line per run, WARN lines for a fall-back"
+RL="$T/runs.tsv"; export E2E_RUNS_FILE="$RL"; : > "$RL"
+printf 'MUXTOPUS_E2E_SLOTS=2\nMUXTOPUS_E2E_REMOTE=127.0.0.1:%s\nMUXTOPUS_E2E_REMOTE_GPU=d3d11\nMUXTOPUS_E2E_GPU_ALL=on\n' "$HPORT" > "$MUXTOPUS_CONFIG"
+E2E_LANE=lane-x "$ES" -- bash -c 'exit 3' >/dev/null 2>&1
+check "a remote run: one line, 11 fields" [ "$(wc -l < "$RL")" = 1 ] && [ "$(awk -F'\t' '{print NF}' "$RL")" = 11 ]
+check "..lane, slot, kind, where, gpu, rc" [ "$(awk -F'\t' '{print $5"|"$6"|"$7"|"$8"|"$9"|"$10}' "$RL")" = "lane-x|C|remote|127.0.0.1:$HPORT|d3d11+all|3" ]
+check "..command head" [ "$(cut -f11 "$RL")" = "bash -c exit 3" ]
+check "..ISO start and a seconds count" bash -c 'awk -F"\t" "\$1 ~ /^20[0-9-]+T[0-9:]+Z\$/ && \$3 ~ /^[0-9]+\$/ {ok=1} END{exit !ok}" "$1"' _ "$RL"
+: > "$RL"; E2E_LANE=lane-y "$ES" --local -- true >/dev/null 2>&1
+check "a local run: kind local, gpu -" [ "$(awk -F'\t' '{print $6"|"$7"|"$9"|"$10}' "$RL")" = "A|local|-|0" ]
+: > "$RL"; E2E_LANE=lane-z "$ES" --exclusive -- true >/dev/null 2>&1
+check "--exclusive is logged too (every slot, local)" [ "$(awk -F'\t' '{print $6"|"$7}' "$RL")" = "ABC|local" ]
+: > "$RL"; E2E_LANE=lane-w E2E_REMOTE="127.0.0.1:$DEAD" "$ES" -- true >/dev/null 2>&1
+check "a dead remote host: a WARN for the host" grep -q $'\tWARN\t.*\tremote host 127.0.0.1:'"$DEAD"' does not answer' "$RL"
+check "..a WARN that the run went local" grep -q $'\tWARN\t.*remote host skipped -> local' "$RL"
+check "..and the run itself, kind local" [ "$(grep -v WARN "$RL" | cut -f7)" = local ]
+# rotation
+: > "$RL"; rm -f "$RL.1"; head -c 3000 /dev/zero | tr '\0' x > "$RL"
+E2E_RUNS_MAX=1000 "$ES" --local -- true >/dev/null 2>&1
+check "past E2E_RUNS_MAX the file rotates to .1 and starts over" [ -s "$RL.1" ] && [ "$(wc -l < "$RL")" = 1 ]
+check "an unwritable runs file does not fail the run" [ "$(E2E_RUNS_FILE=/proc/nope/x.tsv "$ES" --local -- bash -c 'exit 7' >/dev/null 2>&1; echo $?)" = 7 ]
+
+echo "== wsl-host:PORT is the WSL default gateway"
+: > "$RL"
+out="$(E2E_WSL_GATEWAY=127.0.0.1 E2E_REMOTE="wsl-host:$HPORT" "$ES" -- bash -c "$show" 2>/dev/null)"
+check "the alias becomes gateway:port (a remote slot, slot C)" bash -c '[[ "$1" == "C|127.0.0.1:$2|ws://127.0.0.1:$2/|"* ]]' _ "$out" "$HPORT"
+check "..and the run log names the resolved address" [ "$(cut -f8 "$RL")" = "127.0.0.1:$HPORT" ]
+: > "$RL"
+err="$(E2E_WSL_GATEWAY=not-an-ip E2E_REMOTE="wsl-host:$HPORT" "$ES" -- bash -c "$show" 2>&1 >/dev/null)"
+check "no gateway: said, a WARN logged, the run goes local" bash -c 'grep -q "no WSL default gateway" <<<"$1" && grep -q WARN "$2"' _ "$err" "$RL"
+unset E2E_RUNS_FILE
+
 echo
 if [ "$FAILS" = 0 ]; then echo "$PASSES passed"; else echo "$FAILS FAILED, $PASSES passed"; fi
 [ "$FAILS" = 0 ]
