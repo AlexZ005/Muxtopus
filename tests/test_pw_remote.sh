@@ -221,6 +221,27 @@ check "..a launch without --use-angle=vulkan is untouched" bash -c '[[ "$1" == "
 r="$(up 'Playwright/1.63.0' '{"headless":true}')"
 check "..and one with no args at all" bash -c '[[ "$1" == "200 "*"{\\\"headless\\\":true}"* ]]' _ "$r"
 
+echo "== the server: --allow takes CIDR ranges"
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
+# A client's address is chosen with localAddress (127.0.0.0/8 is all loopback on Linux).
+from() { node -e 'const h=require("http");const q=h.get({host:"127.0.0.1",port:+process.argv[1],path:"/json",localAddress:process.argv[2],timeout:2000},(r)=>{console.log(r.statusCode);r.resume()});q.on("error",()=>console.log("dropped"));q.on("timeout",()=>{console.log("dropped");q.destroy()})' "$PORT" "$1"; }
+srv_allow() { kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
+  node "$REPO/lib/pw-remote-server.cjs" --root "$T/root" --port "$PORT" --host 0.0.0.0 ${1:+--allow "$1"} > "$T/srv.log" 2>&1 & SRV_PID=$!
+  for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && break; sleep 0.1; done; }
+if [ "$(uname -s)" = Linux ]; then
+  srv_allow ""
+  check "no --allow: 127.0.0.2 is dropped" bash -c '[ "$1" = dropped ]' _ "$(from 127.0.0.2)"
+  srv_allow "127.0.0.0/30,198.51.100.7"
+  check "a /30 admits 127.0.0.2" bash -c '[ "$1" = 200 ]' _ "$(from 127.0.0.2)"
+  check "a /30 drops 127.0.0.9" bash -c '[ "$1" = dropped ]' _ "$(from 127.0.0.9)"
+  srv_allow "127.0.0.0/8"
+  check "a /8 admits 127.200.1.1" bash -c '[ "$1" = 200 ]' _ "$(from 127.200.1.1)"
+  srv_allow "172.16.0.0/12,127.0.0.1/99"
+  check "a range elsewhere does not admit 127.0.0.2" bash -c '[ "$1" = dropped ]' _ "$(from 127.0.0.2)"
+  check "a bad prefix length is named and ignored" has "$T/srv.log" "ignoring --allow entry '127.0.0.1/99'"
+  check "the banner lists the range" has "$T/srv.log" "172.16.0.0/12"
+else echo "  (skipped: needs Linux loopback aliases)"; fi
+
 echo
 if [ "$FAILS" = 0 ]; then echo "$PASSES passed"; else echo "$FAILS FAILED, $PASSES passed"; fi
 [ "$FAILS" = 0 ]

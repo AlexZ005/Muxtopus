@@ -77,6 +77,28 @@
 # timer still stops it). A server is up only while a run needs it. Why that
 # matters is in lane-dev's header.
 #
+# RUN LOG. Every run appends one line to ~/.local/state/muxtopus/e2e-runs.tsv
+# (E2E_RUNS_FILE moves it; it rotates to .1 past E2E_RUNS_MAX bytes, 1 MiB):
+#   start end seconds machine lane slot kind where gpu rc command
+# TAB-separated, times ISO-8601 UTC. kind is local | remote | pc; where is
+# host:port (remote), the pc host's name, or the machine itself (local); gpu is
+# "-" for local, else the REMOTE_GPU choice and GPU_ALL ("d3d11+all", "keep+std").
+# lane is E2E_LANE, else the tmux window name, else the folder. A WARN line has
+# "WARN" in the second column instead of an end time:
+#   start WARN machine lane message
+# written when a configured remote or pc host does not answer, and when a run
+# then goes to another kind because of it ("remote host skipped -> local").
+# While a run is going, e2e-live/<pid>.tsv beside that file holds ONE line
+#   start pid slot kind where gpu lane command
+# (removed when the run ends; a reader checks the pid is alive). CrabOps reads
+# both to show which lanes use the PC, and how, right now and over the day.
+#
+# WSL ALIAS. A remote entry "wsl-host:PORT" means the Windows host a WSL guest
+# runs on: its address is the guest's default gateway, read when e2e-slot
+# starts (E2E_WSL_GATEWAY overrides it), so a PC or WSL restart that changes
+# the address does not drop the lane back onto software WebGL. Pair it with
+# `pw-remote-server --allow <the WSL subnet>/12` on the host.
+#
 # E2E_SLOT_LOCK moves the two lock files (default /tmp/tp-e2e.lock and
 # its .b). It was written for one project's lanes, and those lanes and their
 # scripts already name these paths.
@@ -100,6 +122,28 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || { echo "usage: e2e-slot [--exclusive] [--local] [--pc-first S] [--wait S] [--dev DIR PORT] -- cmd" >&2; exit 2; }
 HERE="$(dirname "$(readlink -f "$0")")"
+
+# THE RUN LOG (see RUN LOG above). Never fatal: a log that cannot be written
+# is no reason to fail a test run.
+RUNS_FILE="${E2E_RUNS_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/muxtopus/e2e-runs.tsv}"
+RUNS_MAX="${E2E_RUNS_MAX:-1048576}"
+MACHINE="$(hostname -s 2>/dev/null || uname -n)"
+iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+tabfree() { local v="${1//$'\t'/ }"; printf '%s' "${v//$'\n'/ }"; }
+lane_name() {
+  local l="${E2E_LANE:-}"
+  if [ -z "$l" ] && [ -n "${TMUX_PANE:-}" ]; then l="$(timeout 2 tmux display -p -t "$TMUX_PANE" '#W' 2>/dev/null)"; fi
+  printf '%s' "${l:-$(basename "$PWD")}"
+}
+runs_append() {
+  {
+    mkdir -p "$(dirname "$RUNS_FILE")"
+    local sz; sz="$(stat -c %s "$RUNS_FILE" 2>/dev/null || echo 0)"
+    [ "$sz" -gt "$RUNS_MAX" ] && mv -f "$RUNS_FILE" "$RUNS_FILE.1"
+    printf '%s\n' "$1" >> "$RUNS_FILE"
+  } 2>/dev/null || true
+}
+warn_log() { runs_append "$(iso)"$'\t'"WARN"$'\t'"$MACHINE"$'\t'"$(tabfree "$(lane_name)")"$'\t'"$(tabfree "$1")"; }
 # The configured knobs, through profile.sh like every other knob, in one
 # subshell -- read only when the environment does not say, and a broken or
 # missing profile.sh is the old two local slots, never an error.
@@ -116,8 +160,17 @@ case "$N" in ''|*[!0-9]*|0) N=2 ;; esac
 REMOTES=()
 if [ "${E2E_REMOTE+set}" = set ]; then RSPEC="$E2E_REMOTE"; else RSPEC="$CFG_REMOTE"; fi
 [ "$RSPEC" = - ] && RSPEC=""
+wsl_gateway() {
+  local g="${E2E_WSL_GATEWAY:-}"
+  [ -n "$g" ] || g="$(ip route show default 2>/dev/null | awk '$1=="default"{print $3; exit}')"
+  case "$g" in [0-9]*.[0-9]*.[0-9]*.[0-9]*) printf '%s' "$g" ;; esac
+}
 for r in ${RSPEC//,/ }; do
   case "$r" in
+    wsl-host:[0-9]*)
+      if [[ "${r#*:}" =~ ^[0-9]+$ ]] && gw="$(wsl_gateway)" && [ -n "$gw" ]; then REMOTES+=("$gw:${r#*:}")
+      else echo "e2e-slot: remote slot '$r': no WSL default gateway found; skipping it" >&2
+           warn_log "remote slot $r skipped: no WSL default gateway (not in WSL, or its address is not known)"; fi ;;
     *:*[!0-9]*|*:) echo "e2e-slot: ignoring remote slot '$r' (want host:port)" >&2 ;;
     ?*:[0-9]*) REMOTES+=("$r") ;;
     *) echo "e2e-slot: ignoring remote slot '$r' (want host:port)" >&2 ;;
@@ -219,7 +272,8 @@ remote_ok() {
   local hp="$1" host="${1%:*}" port="${1##*:}"
   [ "${DOWN_UNTIL[$hp]:-0}" -gt "$SECONDS" ] && return 1
   probe "$host" "$port" || probe "$host" "$port" && return 0
-  [ -n "${DOWN_UNTIL[$hp]:-}" ] || echo "e2e-slot: remote slot $hp does not answer; skipping it (asked again every minute)" >&2
+  [ -n "${DOWN_UNTIL[$hp]:-}" ] || { echo "e2e-slot: remote slot $hp does not answer; skipping it (asked again every minute)" >&2
+    warn_log "remote host $hp does not answer; skipped"; }
   DOWN_UNTIL[$hp]=$((SECONDS + 60))
   return 1
 }
@@ -232,7 +286,8 @@ pc_ok() {
   [ "${DOWN_UNTIL[pc:$name]:-0}" -gt "$SECONDS" ] && return 1
   "$PC_LIB" probe --quick "$name" 2>/dev/null; rc=$?
   [ "$rc" = 0 ] && return 0
-  [ -n "${DOWN_UNTIL[pc:$name]:-}" ] || echo "e2e-slot: pc host $name does not answer or cannot take runs; skipping it (asked again every minute)" >&2
+  [ -n "${DOWN_UNTIL[pc:$name]:-}" ] || { echo "e2e-slot: pc host $name does not answer or cannot take runs; skipping it (asked again every minute)" >&2
+    warn_log "pc host $name does not answer or cannot take runs; skipped"; }
   DOWN_UNTIL[pc:$name]=$((SECONDS + 60))
   return 1
 }
@@ -289,6 +344,28 @@ run() {
   return "$rc"
 }
 
+# run, and one line in the run log for it. A fall-back is said first: this run
+# is on another kind than the host the setup would have given it.
+run_logged() {
+  local kind=local where="$MACHINE" gpu=- t0 s0 rc skipped="" k
+  if [ -n "${E2E_SLOT_PC:-}" ]; then kind=pc; where="$E2E_SLOT_PC"
+  elif [ -n "${E2E_SLOT_REMOTE:-}" ]; then kind=remote; where="$E2E_SLOT_REMOTE"; fi
+  if [ "$kind" != local ]; then gpu="${REMOTE_GPU:-keep}+$([ -n "$GPU_ALL" ] && echo all || echo std)"; fi
+  for k in "${!DOWN_UNTIL[@]}"; do
+    [ "${DOWN_UNTIL[$k]}" -gt "$SECONDS" ] && skipped+="${skipped:+, }${k#pc:}"
+  done
+  [ -n "$skipped" ] && [ "$kind" = local ] && warn_log "remote host skipped -> local: $skipped did not answer, this run (slot ${E2E_SLOT:-?}) uses the local browser"
+  t0="$(iso)"; s0=$SECONDS
+  LIVE_FILE="$(dirname "$RUNS_FILE")/e2e-live/$$.tsv"
+  { mkdir -p "$(dirname "$LIVE_FILE")" && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$t0" "$$" "${E2E_SLOT:-?}" "$kind" "$(tabfree "$where")" "$gpu" \
+      "$(tabfree "$(lane_name)")" "$(tabfree "${*:1:20}" | cut -c1-80)" > "$LIVE_FILE"; } 2>/dev/null
+  trap 'rm -f "${LIVE_FILE:-}"' EXIT
+  run "$@"; rc=$?
+  rm -f "$LIVE_FILE"
+  runs_append "$t0"$'\t'"$(iso)"$'\t'"$((SECONDS - s0))"$'\t'"$MACHINE"$'\t'"$(tabfree "$(lane_name)")"$'\t'"${E2E_SLOT:-?}"$'\t'"$kind"$'\t'"$(tabfree "$where")"$'\t'"$gpu"$'\t'"$rc"$'\t'"$(tabfree "${*:1:20}" | cut -c1-80)"
+  return "$rc"
+}
+
 # ONE DESCRIPTOR PER SLOT, opened with {fd} so N is not capped by a list of
 # literal numbers. The command must not inherit them: lane-dev already closes
 # every descriptor for its server, and `run` closes them for lane-dev.
@@ -302,7 +379,7 @@ if [ $EXCL = 1 ]; then
     exec {fd}>"$(remote_lock "$j")"; flock -w "$WAIT" "$fd" || exit 75
     LOCK_FDS+=("$fd"); names+="$(slot_name $((N + j)))"
   done
-  E2E_SLOT="$names" E2E_SLOT_REMOTE="" E2E_SLOT_PC="" run "$@"; exit $?
+  E2E_SLOT="$names" E2E_SLOT_REMOTE="" E2E_SLOT_PC="" run_logged "$@"; exit $?
 fi
 # The order a pass tries the slots in: "L<i>" local, "R<j>" remote, "P<j>" pc.
 ORDER=()
@@ -338,7 +415,7 @@ while [ $SECONDS -lt $end ]; do
     # waiters both see the host up and race for one slot, and is no cheaper.
     if flock -n "$fd" && { [ -z "$hp" ] || remote_ok "$hp"; }; then
       if [ -z "$pc" ] || pc_ok "$pc"; then
-        LOCK_FDS=("$fd"); E2E_SLOT="$name" E2E_SLOT_REMOTE="$hp" E2E_SLOT_PC="$pc" run "$@"; rc=$?; exec {fd}>&-
+        LOCK_FDS=("$fd"); E2E_SLOT="$name" E2E_SLOT_REMOTE="$hp" E2E_SLOT_PC="$pc" run_logged "$@"; rc=$?; exec {fd}>&-
         if [ -n "$pc" ] && [ "$rc" = 76 ]; then PC_NOPE[$pc]=1; pcuntil=0; continue; fi
         exit $rc
       fi

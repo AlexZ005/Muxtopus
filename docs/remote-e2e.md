@@ -105,4 +105,16 @@ node pw-remote-server.cjs --root ~/pw-remote --port 39001 --host 0.0.0.0 --allow
 - `--allow` is the second fence. The server drops a connection from any other address, even when the firewall would let it through. The default is loopback only.
 - **Why there is a router at all.** Bare `playwright run-server` drops a client's `args` unless it runs with `--unsafe`, and the test suites need their args. `--unsafe` also accepts `executablePath`, which means "run any program on this machine". So the `run-server`s listen on `127.0.0.1` only, and `pw-remote-server.cjs` rewrites every client's launch options before passing them on. It drops `executablePath`, `downloadsPath`, `artifactsDir`, `tracesDir`, `env` and `firefoxUserPrefs`, and it refuses (403) the Chromium switches that start a program or write where they are told: `--renderer-cmd-prefix`, `--utility-cmd-prefix`, `--gpu-launcher`, `--browser-subprocess-path`, `--user-data-dir`, `--log-file`, `--load-extension` and the like. A refused request falls back to a local browser, and the server's log names the switch.
 - What runs on the PC runs as the user who ran the setup, not as SYSTEM.
+## Which runs used the PC: the run log, the WSL alias, CIDR
+
+**The run log.** Every `e2e-slot` run appends one TAB-separated line to `~/.local/state/muxtopus/e2e-runs.tsv` (`E2E_RUNS_FILE` moves it; past `E2E_RUNS_MAX` bytes, 1 MiB, it is renamed to `.1`):
+
+```
+start  end  seconds  machine  lane  slot  kind  where  gpu  rc  command-head
+```
+
+`kind` is `local`, `remote` (browser on another host, test here) or `pc` (the whole run there); `where` is `host:port`, the pc host name, or this machine; `gpu` is `-` for local, else `d3d11+all`, `keep+std` and so on. A line with `WARN` in the second column (`start WARN machine lane message`) is written when a configured remote or pc host does not answer, and when a run then goes local because of it: that is the 4090 server being unreachable, and the run measured on software rendering.
+
+**A WSL lane machine.** A remote entry `wsl-host:39001` is the Windows host the WSL guest runs on, resolved to the guest's default gateway each time `e2e-slot` starts (`E2E_WSL_GATEWAY` overrides). A PC or WSL restart changes that address; the alias follows it. On the PC start the server with a range that covers the WSL NAT subnet, for example `--allow 172.16.0.0/12` (the setup's firewall rule needs the same range).
+
 {% endraw %}
