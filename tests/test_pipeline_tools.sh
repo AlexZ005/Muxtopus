@@ -124,6 +124,13 @@ check "..its marker is put aside as .seen" [ -f "$D/busy/bat.done.seen" ]
 n="$(heard job | grep -c '\[muxtopus\]')"
 pass; sleep 1
 check "a second pass types nothing more" [ "$(heard job | grep -c '\[muxtopus\]')" = "$n" ]
+lane capd; printf '# capd\nresume here: x\nCHECKPOINT for relaunch\n' > "$HO/STATUS-capd.md"; old_turn capd 40
+sleep 2; tree capd
+MUXTOPUS_SLUG=capd "$REPO/mux-done" mark bat "rc=0 BATTERY-DONE u1C: 230 suites"
+touch -d '-20 minutes' "$D/capd/bat.done"
+pass; sleep 1
+check "a lane at its context cap (CHECKPOINT for relaunch) is not typed into" bash -c "[ -z \"\$(cat '$HOME/heard-capd' 2>/dev/null)\" ]"
+check "..its marker stays, for the fresh window" [ -f "$D/capd/bat.done" ]
 setkey WATCHDOG_DONE_NUDGE off
 MUXTOPUS_SLUG=job "$REPO/mux-done" mark bat2 "rc=0 later"; touch -d '-20 minutes' "$D/job/bat2.done"
 pass; sleep 1

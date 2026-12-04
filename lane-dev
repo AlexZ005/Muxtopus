@@ -28,6 +28,14 @@
 # minute after it ended. A browser tab left open holds the HMR websocket and
 # keeps the server alive: close the browser (lane rule: never leave one idle).
 #
+# macOS has no /proc: the sockets come from `lsof -nP -iTCP:<port>` instead,
+# and a server's session from perl's POSIX::setsid where there is no setsid
+# command. lsof lists only sockets a process still holds, never TIME_WAIT, and
+# netstat there lists no Internet sockets at all (measured), so on macOS a
+# request that opens and closes between two polls is not seen. A keep-alive
+# connection, the HMR websocket and a test run are; and every `start` on a
+# running server (e2e-slot --dev does one per run) counts as use too.
+#
 # State: ${XDG_STATE_HOME:-~/.local/state}/lane-dev/<port>/ -- dir, pgid,
 # start (the leader's start time, so a recycled pid is never signalled),
 # watcher, last (the last use), idle, log (the server's output; kept as
@@ -48,14 +56,55 @@ WAIT="${LANE_DEV_WAIT:-120}"
 SELF="$(readlink -f "$0")"
 
 die() { echo "lane-dev: $1" >&2; exit "${2:-2}"; }
+
+# A NEW SESSION for the command that follows. setsid(1) where there is one;
+# macOS has none, and perl's POSIX::setsid does the same job. A background
+# child of this script is never a group leader (no job control here), so
+# setsid() succeeds in place and $! stays the server's pid; should it ever
+# be one, it forks first, like setsid(1), and the parent waits for the child
+# and passes on its exit status, so $! stays alive exactly as long as the
+# server. An array, so `"${SETSID[@]}" cmd &` is one simple command and $!
+# is the session leader itself, as it always was with setsid(1).
+if command -v setsid >/dev/null 2>&1; then
+  SETSID=(setsid)
+else
+  # shellcheck disable=SC2016
+  SETSID=(perl -MPOSIX -e '
+    if (getpgrp() == $$) {
+      my $p = fork; defined $p or die "lane-dev: fork: $!\n";
+      if ($p) { waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8) }
+    }
+    POSIX::setsid() or die "lane-dev: setsid: $!\n";
+    exec { $ARGV[0] } @ARGV or die "lane-dev: $ARGV[0]: $!\n";' --)
+fi
 usage() { sed -n '2,15p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 num() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
 
 # The start time of a process (field 22 of its stat), read with builtins.
 # Recorded at start and compared before every signal: a pid alone could be a
 # different program by the time the watcher wakes.
+# Without /proc (macOS) it is ps's lstart: whole seconds, which still tells a
+# recycled pid apart unless it was recycled within the same second. ps there
+# is not to be trusted by its exit code: measured, it now and then dies of
+# SIGSEGV (exit 139) after printing a correct line, several times running.
+# An empty start time was recorded that way, the watcher took the server for
+# gone, forgot it and left it running unrecorded. So the answer is taken by
+# its shape -- a whole "Thu Dec  3 21:59:46 2026" -- and asked again while
+# the pid still exists.
 starttime() {
-  local st
+  local st i
+  if [ ! -r /proc/$$/stat ]; then
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      st="$(LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null)"; st="${st%"${st##*[! ]}"}"
+      case "$st" in
+        [A-Z][a-z][a-z]' '[A-Z][a-z][a-z]' '*[0-9]' '[0-9][0-9]:[0-9][0-9]:[0-9][0-9]' '[0-9][0-9][0-9][0-9])
+          printf '%s' "$st"; return 0 ;;
+      esac
+      kill -0 "$1" 2>/dev/null || return 1
+      sleep 0.05
+    done
+    return 1
+  fi
   read -r st < "/proc/$1/stat" 2>/dev/null || return 1
   st="${st##*) }"; local -a f; read -r -a f <<<"$st"
   printf '%s' "${f[19]}"
@@ -72,7 +121,22 @@ alive() {
 # remote address (state 0A is LISTEN, 01 ESTABLISHED). Ports are hex in that
 # file, so PORT is converted once here rather than every row in awk, where
 # mawk has no strtonum.
+#
+# Without /proc/net/tcp (macOS) the same rows come from lsof, its state names
+# mapped to those two codes so everything below reads one format. A socket
+# shared by several processes (a server and its workers) is one row, not one
+# per holder.
 sockets() {
+  if [ ! -r /proc/net/tcp ]; then
+    lsof -nP -w -iTCP:"$1" 2>/dev/null | awk '
+      NR > 1 && $(NF) ~ /^\(/ {
+        st = $(NF); gsub(/[()]/, "", st)
+        if (st == "LISTEN") st = "0A"; else if (st == "ESTABLISHED") st = "01"
+        n = split($(NF-1), a, "->")
+        print st, a[1], (n > 1 ? a[2] : "*")
+      }' | sort -u
+    return 0
+  fi
   local hex; hex="$(printf '%04X' "$1")"
   awk -v p=":$hex" '
     FNR > 1 {
@@ -193,13 +257,17 @@ cmd_start() {
   # The descriptors matter as much: e2e-slot holds its slot as a flock on fd
   # 8 or 9, and a server that inherited it would keep the slot locked for as
   # long as it ran.
-  setsid bash -c '
-    for fd in /proc/$$/fd/*; do fd="${fd##*/}"; [ "$fd" -gt 2 ] 2>/dev/null && eval "exec $fd>&-"; done
+  # /dev/fd where there is no /proc (macOS): the same list, of this shell.
+  "${SETSID[@]}" bash -c '
+    fdd=/proc/$$/fd; [ -d "$fdd" ] || fdd=/dev/fd
+    for fd in "$fdd"/*; do fd="${fd##*/}"; [ "$fd" -gt 2 ] 2>/dev/null && eval "exec $fd>&-"; done
     printf "%s\n" "$$" > "$1/pgid"; cd "$2" || exit 1; shift 2; exec "$@"' \
     lane-dev "$d" "$dir" env PORT="$port" "${run[@]}" < /dev/null > "$d/log" 2>&1 &
   pid=$!
   for i in $(seq 20); do [ -s "$d/pgid" ] && break; sleep 0.05; done
-  starttime "$pid" > "$d/start" 2>/dev/null
+  # The leader's start time: the group's, which is $! unless perl had to fork.
+  i="$(cat "$d/pgid" 2>/dev/null)"; num "$i" || i="$pid"
+  starttime "$i" > "$d/start" 2>/dev/null
   for i in $(seq $(( WAIT * 4 ))); do
     listening "$port" && break
     if ! kill -0 "$pid" 2>/dev/null; then
@@ -215,7 +283,7 @@ cmd_start() {
     stop_group "$port"; forget "$port"; return 1
   fi
   date +%s > "$d/last"
-  setsid "$SELF" _watch "$port" < /dev/null > /dev/null 2>&1 &
+  "${SETSID[@]}" "$SELF" _watch "$port" < /dev/null > /dev/null 2>&1 &
   printf '%s\n' "$!" > "$d/watcher"
   echo "lane-dev: $dir on port $port (pgid $(cat "$d/pgid")); stops after ${idle} min unused$([ "$idle" = 0 ] && echo ' -- never'); log $d/log"
 }
@@ -267,8 +335,11 @@ cmd_status() {
 # and the watcher both outlive this process, and e2e-slot holds its slot as a
 # flock on fd 8 or 9 -- a child that inherited it would keep the slot locked
 # for as long as it ran. Measured: the watcher did, until this. 255 is the
-# file bash is reading this script from.
-for _fd in /proc/$$/fd/*; do
+# file bash is reading this script from. Without /proc (macOS) the list is
+# /dev/fd: there the loop used to match nothing, close nothing, and a server
+# started inside a slot kept that slot locked.
+_fdd=/proc/$$/fd; [ -d "$_fdd" ] || _fdd=/dev/fd
+for _fd in "$_fdd"/*; do
   _fd="${_fd##*/}"
   case "$_fd" in 0|1|2|255|*[!0-9]*) ;; *) eval "exec $_fd>&-" 2>/dev/null ;; esac
 done

@@ -179,7 +179,9 @@ printf '# asks\n' > "$HO/QUESTIONS-nud.md"; rm -f "$ST/reports"; pass
 check "a lane with an unanswered QUESTIONS file is not nudged" [ "$(heard nud | grep -c 'Your background job')" = 1 ]
 check "..and the report says why" grep -q 'not nudged: its QUESTIONS file is unanswered' <<<"$(heard orch | tail -1)"
 rm -f "$HO/QUESTIONS-nud.md"
-# A lane at its context cap is told to checkpoint and stop, never to continue.
+# A lane at its context cap stopped on purpose, for a fresh relaunch: it is
+# never typed into (any text starts a turn in the context it stopped to
+# leave), and its parent hears `checkpoint <slug>` once.
 for variant in last then-msq top; do
   lane cap$variant listen; old_turn cap$variant 30; sleep 2; tree cap$variant orch
   printf '# cap\nresume here: x\nCHECKPOINT for relaunch\n' > "$HO/STATUS-cap$variant.md"
@@ -187,9 +189,14 @@ for variant in last then-msq top; do
   if [ "$variant" = top ]; then
     { printf '# cap -- CHECKPOINT for relaunch (context cap reached)\n\nCHECKPOINT for relaunch\n'; for i in $(seq 1 30); do echo "log line $i"; done; } > "$HO/STATUS-cap$variant.md"
   fi
-  rm -f "$ST/reports"; pass
-  check "cap ($variant): told to checkpoint and stop" grep -q 'Checkpoint and stop' <<<"$(heard cap$variant)"
-  check "cap ($variant): never told to continue" bash -c "! grep -q 'Your background job' <<<\"\$(cat '$HOME/heard-cap$variant' 2>/dev/null)\""
+  rm -f "$ST/reports"; n="$(heard orch | grep -c "checkpoint cap$variant ")"
+  pass
+  check "cap ($variant): nothing is typed into it" bash -c "[ -z \"\$(cat '$HOME/heard-cap$variant' 2>/dev/null)\" ]"
+  check "cap ($variant): the parent hears 'checkpoint cap$variant'" [ "$(heard orch | grep -c "checkpoint cap$variant (claude:[0-9]*): stopped at its context cap")" = $(( n + 1 )) ]
+  check "cap ($variant): ..not that it stalled, nor a nudge" bash -c "! tail -1 '$HOME/heard-orch' | grep -q 'stalled cap$variant ' && ! tail -1 '$HOME/heard-orch' | grep -oE 'checkpoint cap$variant [^;]*' | grep -q 'nudged it to continue'"
+  pass; age_ledger; pass
+  check "cap ($variant): ..once: not again an hour on" [ "$(heard orch | grep -c "checkpoint cap$variant ")" = $(( n + 1 )) ]
+  check "cap ($variant): ..and still nothing typed into it" bash -c "[ -z \"\$(cat '$HOME/heard-cap$variant' 2>/dev/null)\" ]"
 done
 # A CHECKPOINT mentioned as a past event deep in the file is not a cap marker.
 lane capmid listen; old_turn capmid 30; sleep 2; tree capmid orch
