@@ -144,6 +144,39 @@ runs_append() {
   } 2>/dev/null || true
 }
 warn_log() { runs_append "$(iso)"$'\t'"WARN"$'\t'"$MACHINE"$'\t'"$(tabfree "$(lane_name)")"$'\t'"$(tabfree "$1")"; }
+# THE 4090 PAUSE (see e2e-pause): while its flag file is in force no remote
+# slot and no pc slot is handed out. until=0 means "until the owner resumes".
+PAUSE_FILE="${E2E_PAUSE_FILE:-$(dirname "$RUNS_FILE")/e2e-4090-pause}"
+PAUSE_BY=""; PAUSE_UNTIL=0; PAUSE_STOP=0; PAUSE_SAID=0
+pause_get() { sed -n "s/^$1=//p" "$PAUSE_FILE" 2>/dev/null | head -1; }
+pause_active() {
+  [ -e "$PAUSE_FILE" ] || return 1
+  local u now; u="$(pause_get until)"; now="$(date +%s)"
+  case "$u" in ''|*[!0-9]*) return 1 ;; esac
+  if [ "$u" != 0 ] && [ "$u" -le "$now" ]; then
+    # whoever moves it away first logs the resume
+    mv "$PAUSE_FILE" "$PAUSE_FILE.gone.$$" 2>/dev/null && { rm -f "$PAUSE_FILE.gone.$$"; warn_log "4090 resumed (pause ran out)"; }
+    return 1
+  fi
+  PAUSE_UNTIL="$u"; PAUSE_BY="$(pause_get by)"; PAUSE_STOP="$(pause_get stop)"; PAUSE_STOP="${PAUSE_STOP:-0}"
+  return 0
+}
+pause_text() { printf '4090 paused by %s %s' "${PAUSE_BY:-owner}" "$([ "$PAUSE_UNTIL" = 0 ] && echo 'until the owner resumes' || echo "until $(date -d "@$PAUSE_UNTIL" +%H:%M)")"; }
+# A run on a remote or pc slot is ended (TERM) when the flag's stop= is newer
+# than its start: the owner's "stop running now". $1 = pid, $2 = start epoch.
+stop_watch() {
+  local pid="$1" t0="$2" st
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 3
+    st="$(pause_get stop)"
+    case "$st" in ''|*[!0-9]*) continue ;; esac
+    if [ "$st" -gt "$t0" ]; then
+      echo "e2e-slot: the owner paused the 4090 and asked to stop running now; ending this run" >&2
+      warn_log "run on ${E2E_SLOT_REMOTE:-${E2E_SLOT_PC:-?}} ended by the owner's stop-now"
+      kill -TERM "$pid" 2>/dev/null; return
+    fi
+  done
+}
 # The configured knobs, through profile.sh like every other knob, in one
 # subshell -- read only when the environment does not say, and a broken or
 # missing profile.sh is the old two local slots, never an error.
@@ -320,8 +353,10 @@ run() {
     if [ -n "$DEV_DIR" ]; then "$PC_LIB" run "$E2E_SLOT_PC" --dev "$DEV_DIR" "$DEV_PORT" -- "$@" &
     else "$PC_LIB" run "$E2E_SLOT_PC" -- "$@" & fi
     cp=$!
-    trap 'kill -TERM "$cp" 2>/dev/null; wait "$cp" 2>/dev/null; exit 130' INT TERM HUP
+    stop_watch "$cp" "$(date +%s)" & local sw=$!
+    trap 'kill -TERM "$cp" "$sw" 2>/dev/null; wait "$cp" 2>/dev/null; exit 130' INT TERM HUP
     wait "$cp"; rc=$?
+    kill "$sw" 2>/dev/null; wait "$sw" 2>/dev/null
     trap - INT TERM HUP
     return "$rc"
   fi
@@ -335,7 +370,13 @@ run() {
       trap 'lane_dev stop "$DEV_PORT" >&2; exit 130' INT TERM HUP
     fi
   fi
-  if [ -n "${E2E_SLOT_REMOTE:-}" ]; then ( remote_env "$E2E_SLOT_REMOTE"; exec "$@" ); rc=$?
+  if [ -n "${E2E_SLOT_REMOTE:-}" ]; then
+    ( remote_env "$E2E_SLOT_REMOTE"; exec "$@" ) & local rp=$!
+    stop_watch "$rp" "$(date +%s)" & local rw=$!
+    trap 'kill -TERM "$rp" "$rw" 2>/dev/null; wait "$rp" 2>/dev/null; [ "$started" = 1 ] && lane_dev stop "$DEV_PORT" >&2; exit 130' INT TERM HUP
+    wait "$rp"; rc=$?
+    kill "$rw" 2>/dev/null; wait "$rw" 2>/dev/null
+    [ "$started" = 1 ] || trap - INT TERM HUP
   else E2E_SLOT_REMOTE="" "$@"; rc=$?; fi
   if [ "$started" = 1 ]; then
     lane_dev stop "$DEV_PORT" >&2
@@ -404,6 +445,13 @@ while [ $SECONDS -lt $end ]; do
     k="${s#?}"
     pc=""
     case "$s" in P*) ;; *) [ $SECONDS -lt $pcuntil ] && continue ;; esac
+    case "$s" in R*|P*)
+      if pause_active; then
+        [ "$PAUSE_SAID" = 1 ] || { PAUSE_SAID=1; echo "e2e-slot: $(pause_text); no remote or pc slot, this run waits for a local one" >&2
+          warn_log "$(pause_text): this run takes a local slot or waits"; }
+        continue
+      fi ;;
+    esac
     case "$s" in
       L*) lock="$(slot_lock "$k")"; name="$(slot_name "$k")"; hp="" ;;
       R*) lock="$(remote_lock "$k")"; name="$(slot_name $((N + k)))"; hp="${REMOTES[$k]}" ;;

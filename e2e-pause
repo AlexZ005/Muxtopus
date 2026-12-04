@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# e2e-pause -- the owner's "Pause 4090 tests" switch, for muxtopus's side.
+#
+#   e2e-pause on [--for 1h|3h|90m|until-resume | --until EPOCH] [--by owner|gaming] [--stop]
+#   e2e-pause off          resume now
+#   e2e-pause stop         end the runs that are going on a remote/pc slot now
+#   e2e-pause status [--json]
+#
+# WHAT IT DOES. It writes ONE flag file, $E2E_PAUSE_FILE (default
+# ~/.local/state/muxtopus/e2e-4090-pause), three key=value lines:
+#   until=<epoch seconds, 0 = until the owner resumes>
+#   by=owner|gaming
+#   stop=<epoch seconds of the last "stop running now", 0 = never>
+# While it is in force e2e-slot hands out NO remote slot and no pc slot (the
+# GPU PC runs nothing of ours); a run that would have taken one waits for a
+# local slot instead, within its --wait. Running runs finish, unless the file's
+# stop= is newer than their start: e2e-slot then ends them cleanly (TERM).
+# At `until` the file is removed by whoever looks first, and a WARN line says
+# so in e2e-runs.tsv. Anything can write the file by hand; it is the interface
+# (CrabOps' switch and the PC's gaming detector write the same three lines).
+#
+# PC HOSTS. With MUXTOPUS_E2E_PC set, `on`/`off`/`stop` also copy the file to
+# each pc host over ssh (best effort, never fatal), because e2e-slot on that
+# machine reads its own copy.
+set -uo pipefail
+HERE="$(dirname "$(readlink -f "$0")")"
+F="${E2E_PAUSE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/muxtopus/e2e-4090-pause}"
+RUNS="${E2E_RUNS_FILE:-$(dirname "$F")/e2e-runs.tsv}"
+iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+warn() { mkdir -p "$(dirname "$RUNS")" 2>/dev/null
+  printf '%s\tWARN\t%s\t%s\t%s\n' "$(iso)" "$(hostname -s 2>/dev/null || uname -n)" e2e-pause "$1" >> "$RUNS" 2>/dev/null || true; }
+get() { sed -n "s/^$1=//p" "$F" 2>/dev/null | head -1; }
+hhmm() { date -d "@$1" +%H:%M 2>/dev/null; }
+dur() { # 1h 3h 90m 45 (minutes) until-resume
+  case "$1" in until-resume|resume|0|"") echo 0 ;;
+    *h) echo $(( ${1%h} * 3600 )) ;; *m) echo $(( ${1%m} * 60 )) ;; *[!0-9]*) return 1 ;; *) echo $(( $1 * 60 )) ;; esac; }
+sync_pcs() { # $1 = "put" | "rm"
+  local PCS="${E2E_PC-}"
+  [ "${E2E_PC+set}" = set ] || PCS="$( . "$HERE/profile.sh" >/dev/null 2>&1; printf '%s' "${MUXTOPUS_E2E_PC:-}")"
+  [ -n "$PCS" ] && [ "$PCS" != - ] || return 0
+  [ -r "$HERE/lib/hosts.sh" ] || return 0
+  # shellcheck source=lib/hosts.sh
+  . "$HERE/lib/hosts.sh"
+  local p h
+  for p in ${PCS//,/ }; do h="${p%%:*}"
+    mux_host_ssh "$h" 2>/dev/null || continue
+    if [ "$1" = put ]; then
+      timeout 20 "${MUX_HOST_SSH[@]}" 'mkdir -p ~/.local/state/muxtopus && cat > ~/.local/state/muxtopus/e2e-4090-pause' < "$F" >/dev/null 2>&1 || echo "e2e-pause: could not copy to pc host $h (asleep?)" >&2
+    else
+      timeout 20 "${MUX_HOST_SSH[@]}" 'rm -f ~/.local/state/muxtopus/e2e-4090-pause' >/dev/null 2>&1 || echo "e2e-pause: could not clear on pc host $h (asleep?)" >&2
+    fi
+  done
+}
+write() { mkdir -p "$(dirname "$F")"; printf 'until=%s\nby=%s\nstop=%s\n' "$1" "$2" "$3" > "$F.$$" && mv -f "$F.$$" "$F"; }
+cmd="${1:-status}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+  on)
+    d=0; by=owner; st=0; abs=
+    while [ $# -gt 0 ]; do case "$1" in
+      --for) d="$(dur "${2:-}")" || { echo "e2e-pause: --for wants 1h, 90m or until-resume" >&2; exit 2; }; shift 2 ;;
+      --until) case "${2:-}" in ''|*[!0-9]*) echo "e2e-pause: --until takes epoch seconds" >&2; exit 2 ;; esac
+               abs="$2"; shift 2 ;;
+      --by) by="$2"; shift 2 ;;
+      --stop) st="$(date +%s)"; shift ;;
+      *) echo "e2e-pause: unknown option $1" >&2; exit 2 ;; esac; done
+    case "$by" in owner|gaming) ;; *) echo "e2e-pause: --by owner|gaming" >&2; exit 2 ;; esac
+    now="$(date +%s)"; [ "$st" != 0 ] || st="$(get stop || true)"; st="${st:-0}"
+    until=0; [ "$d" != 0 ] && until=$((now + d)); [ -n "$abs" ] && until="$abs"
+    write "$until" "$by" "$st"
+    warn "4090 paused by $by $([ "$until" = 0 ] && echo 'until the owner resumes' || echo "until $(hhmm "$until")")"
+    sync_pcs put ;;
+  off)
+    if [ -e "$F" ]; then rm -f "$F"; warn "4090 resumed (pause ended by hand)"; fi
+    sync_pcs rm ;;
+  stop)
+    u="$(get until)"; b="$(get by)"; now="$(date +%s)"
+    # a stop without a pause is a pause too, or new runs would refill the slots
+    [ -n "$u" ] || { u=$((now + 3600)); b=owner; }
+    write "$u" "${b:-owner}" "$now"
+    warn "4090: stop running now asked"; sync_pcs put ;;
+  status)
+    u="$(get until)"; b="$(get by)"; s="$(get stop)"; now="$(date +%s)"
+    if [ -z "$u" ] || { [ "$u" != 0 ] && [ "$u" -le "$now" ]; }; then
+      [ -n "$u" ] && { rm -f "$F"; warn "4090 resumed (pause ran out)"; }
+      [ "${1:-}" = --json ] && echo '{"paused":false}' || echo "4090 not paused"; exit 1
+    fi
+    if [ "${1:-}" = --json ]; then printf '{"paused":true,"by":"%s","until":%s,"stop":%s}\n' "$b" "$u" "${s:-0}"
+    else echo "4090 paused by $b $([ "$u" = 0 ] && echo 'until the owner resumes' || echo "until $(hhmm "$u")")"; fi ;;
+  -h|--help) sed -n '2,/^set -uo/{/^#/s/^# \{0,1\}//p}' "$0" ;;
+  *) echo "usage: e2e-pause on|off|stop|status" >&2; exit 2 ;;
+esac
