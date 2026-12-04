@@ -30,7 +30,7 @@ The same keys mean the same thing in all of them; the per-account files only nar
 | `WATCHDOG_FRESH_CTX` | `150000` | context above which restarting from a handoff beats carrying on |
 | `WATCHDOG_LOWPRI_WEEK` | `40` | weekly % below which `/low-priority` is offered |
 | `WATCHDOG_USAGE_EVERY` | `60` | minutes between the watchdog's `/usage` probes |
-| `WATCHDOG_USAGE_STALE` | `180` | minutes after which a budget *reading* is too old to fire `at: reset`'s first gate |
+| `WATCHDOG_USAGE_STALE` | `180` | minutes after which a budget *reading* is blind: too old to fire `at: reset`'s first gate, and its week figure never holds a launch |
 | `WATCHDOG_HEARTBEAT_LOG` | `60` | minutes between the daemon's "still here" log lines |
 | `WATCHDOG_STRANDED` | `120` | minutes a lane may sit idle with an open handover and nothing pending naming it before its state reads `stranded`; `0` turns it off |
 | `WATCHDOG_STALL_MIN` | `15` | minutes a lane may sit idle **at its prompt**, with an open handover, nothing running (no tool shell, no `N shells` in its footer) and nothing pending naming it, before its state reads [`stalled`](watchdog.md#stalled); `0` turns it off |

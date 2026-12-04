@@ -53,6 +53,7 @@ lane_env_optout = pushes from this host
 [pc]                                           # lanes this machine hands to pc
 ssh = alice@192.0.2.10
 lanes = 4
+usage = controller                     # same account: take this machine's usage reading
 lane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty
 lane_env_optout = pushes from this host
 ```
