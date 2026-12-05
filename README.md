@@ -27,6 +27,7 @@ muxtopus                     # the personal account: window 0 is the dashboard, 
 muxtopus --profile=work      # a second account, with its own budget, sessions and watchdog
 muxtopus -l                  # what is running, per account
 muxtopus stats               # what was used this week, counts only, never uploaded
+mux-stuck                    # every blocked, held, asking or stalled lane, with the reason
 Ctrl-b 0                     # back to the dashboard; ? there lists every key
 ```
 

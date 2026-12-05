@@ -1,0 +1,17 @@
+● I have two ways to store this and they differ for existing users.
+
+────────────────────────────────────────────────────────────
+ ☐ Storage
+
+Which store should the settings move to?
+Existing files are kept either way.
+
+❯ 1. One file per account
+     Matches how the profiles are read today.
+  2. One shared file
+     Smaller, but the accounts overwrite each other.
+  3. Type something.
+────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

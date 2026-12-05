@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# mux-stuck -- what is not moving, and why: one table for an orchestrator.
+#
+#   mux-stuck [--profile NAME] [--tsv]
+#
+# Columns: KIND, LANE, WHERE (the pane, or the schedule file), REASON.
+#   blocked  held  stalled-entry   a pending schedule entry, with the
+#                                  scheduler's own sentence (sched-why.tsv)
+#   asking   question              a window at a menu or a prompt
+#   checkpoint                     stopped at its context cap, not relaunched
+#   stalled  stranded  error  limited
+#                                  a window nothing is moving (status.tsv)
+#
+# Exit 0 when nothing is stuck, 1 when something is, 2 when there is nothing to
+# judge from.
+#
+# NOTHING IS RE-DERIVED. It prints what the watchdog's last pass published, so
+# it says how old that is when the daemon has stopped publishing: an empty
+# table from a dead watchdog would read as "all is well".
+set -uo pipefail
+HERE="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=profile.sh
+. "$HERE/profile.sh"
+
+tsv=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile) [ $# -ge 2 ] || { echo "mux-stuck: --profile needs a name" >&2; exit 2; }
+               mux_use_profile "$2"; shift 2 ;;
+    --tsv) tsv=1; shift ;;
+    -h|--help) sed -n '2,/^set -uo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
+    *) echo "usage: mux-stuck [--profile NAME] [--tsv]" >&2; exit 2 ;;
+  esac
+done
+
+ST="$MUX_STATE"; HANDOVERS="$MUX_HANDOVERS"; SCHEDULES="$MUX_SCHEDULES"
+[ -f "$ST/status.tsv" ] || [ -f "$ST/sched-why.tsv" ] || {
+  echo "mux-stuck: the watchdog has published nothing in $ST (is it running?)" >&2; exit 2; }
+
+now="$(date +%s)"
+if [ -f "$ST/heartbeat" ]; then
+  IFS=$'\t' read -r beat _ _ every < "$ST/heartbeat"
+  case "$every" in ''|*[!0-9]*) every=30 ;; esac
+  limit=$(( every * 5 )); [ "$limit" -ge 300 ] || limit=300
+  case "$beat" in
+    ''|*[!0-9]*) ;;
+    *) [ $(( now - beat )) -le "$limit" ] ||
+         echo "mux-stuck: WARNING: the watchdog last scanned at $(date -d "@$beat" '+%m-%d %H:%M' 2>/dev/null || echo "$beat"); this is that old" >&2 ;;
+  esac
+fi
+
+rows=""
+add() { rows+="$1"$'\t'"$2"$'\t'"$3"$'\t'"$4"$'\n'; }
+front() { awk -v k="$2:" '/^---$/ { exit } index($0, k) == 1 { sub(/^[^:]*:[ \t]*/, ""); print; exit }' "$1" 2>/dev/null; }
+
+if [ -f "$ST/sched-why.tsv" ]; then
+  while IFS=$'\t' read -r file verdict why _; do
+    case "$verdict" in
+      blocked|held) kind="$verdict" ;;
+      stalled) kind=stalled-entry ;;
+      *) continue ;;
+    esac
+    # An entry edited or launched since that pass is no longer what it says.
+    [ "$(front "$SCHEDULES/$file" status)" = pending ] || continue
+    lane="$(front "$SCHEDULES/$file" slug)"
+    add "$kind" "${lane:-${file%.md}}" "$file" "$why"
+  done < "$ST/sched-why.tsv"
+fi
+
+at_cap() {
+  local f="$HANDOVERS/STATUS-$1.md"
+  [ -f "$f" ] && { tail -n 8 "$f" | grep -q 'CHECKPOINT for relaunch' ||
+                   head -n 5 "$f" | grep -q 'CHECKPOINT for relaunch'; }
+}
+
+# Window rows, this machine's and each lane host's. status.tsv: 2 name, 3 pane,
+# 6 state, 7 reset, 14 idle seconds, 21 tags. Read by awk: a shell `read` on
+# tabs folds two empty columns into one and shifts every field after them.
+for f in "$ST/status.tsv" "$ST"/hosts/*/status.tsv; do
+  [ -f "$f" ] || continue
+  host=""
+  case "$f" in "$ST"/hosts/*) host="${f%/status.tsv}"; host="${host##*/}" ;; esac
+  while IFS=$'\037' read -r name pane state reset idle tags; do
+    lane="$(sed -E 's/^[^A-Za-z0-9]+//' <<<"$name")"
+    where="${host:+$host:}$pane"
+    case "$idle" in ''|*[!0-9]*) mins="?" ;; *) mins="$(( idle / 60 ))m" ;; esac
+    questions=""
+    [[ ",$tags," == *",asking,"* ]] && questions="; its QUESTIONS file is unanswered"
+    case "$state" in
+      asking|waiting)
+        q=""
+        [ -z "$host" ] && [ -f "$ST/asking.tsv" ] &&
+          q="$(awk -F'\t' -v p="$pane" '$1 == p {print $8; exit}' "$ST/asking.tsv")"
+        kind=asking; [ "$state" = waiting ] && kind=question
+        add "$kind" "$lane" "$where" "${q:-at a prompt nobody has answered}" ;;
+      stalled|stranded|handed-off)
+        if [ -z "$host" ] && at_cap "$lane"; then
+          add checkpoint "$lane" "$where" "stopped at its context cap, idle $mins, not relaunched$questions"
+        elif [ "$state" != handed-off ]; then
+          add "$state" "$lane" "$where" "idle $mins with an open handover, nothing running$questions"
+        elif [ -n "$questions" ]; then
+          add question "$lane" "$where" "idle $mins${questions}"
+        fi ;;
+      error) add error "$lane" "$where" "its last turn ended on an API error, idle $mins" ;;
+      limited) add limited "$lane" "$where" "at a usage limit$([ -n "$reset" ] && [ "$reset" != - ] && printf ', resets %s' "$reset")" ;;
+    esac
+  done < <(awk -F'\t' 'BEGIN { OFS = "\037" } NF >= 6 { print $2, $3, $6, $7, $14, $21 }' "$f")
+done
+
+[ -n "$rows" ] || { [ "$tsv" = 1 ] || echo "nothing is stuck"; exit 0; }
+if [ "$tsv" = 1 ]; then
+  printf '%s' "$rows"
+else
+  { printf 'KIND\tLANE\tWHERE\tREASON\n'; printf '%s' "$rows"; } |
+    awk -F'\t' '{ k[NR] = $1; l[NR] = $2; w[NR] = $3; r[NR] = $4
+                  if (length($1) > a) a = length($1)
+                  if (length($2) > b) b = length($2)
+                  if (length($3) > c) c = length($3) }
+                END { for (i = 1; i <= NR; i++) printf "%-*s  %-*s  %-*s  %s\n", a, k[i], b, l[i], c, w[i], r[i] }'
+fi
+exit 1

@@ -138,6 +138,9 @@ WATCHDOG_REPORT_UNIT_FAILS=4
 WATCHDOG_REPORT_UNIT_PARENT=
 WATCHDOG_NUDGE_STALLED=off
 WATCHDOG_CLOSE_FINISHED=off
+WATCHDOG_ASK_MIN=15
+WATCHDOG_ASK_PHONE_MIN=60
+WATCHDOG_RELAUNCH=5
 WATCHDOG_DONE_NUDGE=5
 WATCHDOG_LOST_RUN_NUDGE=on
 WATCHDOG_LOST_RUN_RETRIES=2
@@ -464,6 +467,13 @@ mux_key_help() {
                             echo "idle this long is closed -- unless a pending entry names it or opens"
                             echo "under it, or a child window of it is still open. claude --resume <id>"
                             echo "(in the log) brings one back." ;;
+    WATCHDOG_ASK_MIN)       echo "Minutes a question menu (Enter to select) may sit unanswered before the"
+                            echo "window reads 'asking' and the orchestrator (or the parent window) is told,"
+                            echo "once per question. 0: never." ;;
+    WATCHDOG_ASK_PHONE_MIN) echo "Minutes before the phone is told about the same question, once. 0: never." ;;
+    WATCHDOG_RELAUNCH)      echo "off, or minutes: a lane idle at its context cap whose handover has a"
+                            echo "'resume here (rN)' line gets a -rN schedule entry and its old window is"
+                            echo "closed. At most 8 times; an entry with 'relaunch: off' is left alone." ;;
     WATCHDOG_DONE_NUDGE)    echo "off, or minutes: a run wrapped in mux-done that ended this long ago, in a"
                             echo "window idle since before it ended (its notification lost), is typed its"
                             echo "summary line, once. Same gates as the stall nudge."  ;;

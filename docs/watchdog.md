@@ -99,6 +99,8 @@ The launch line names which one fired. A budget *reading* older than `WATCHDOG_U
 
 Each window has **one state** and **any number of tags**. The state is the one thing the window needs or is doing, and the watchdog acts on it: `due` is typed into, `needs you` pages the phone, `working` counts toward the budget cap. That is why it stays one word. Everything true *at the same time* goes in the **TAGS** column (`status.tsv`'s 21st field, comma separated, `-` for none). A lane can be `working` with `e2e,serve:5380`, or `done` with a `serve:5352` it forgot to stop.
 
+<a id="asking"></a>**A question menu** (Claude Code's `AskUserQuestion`, or any selection menu whose last lines carry `Enter to select`) is neither idle nor stalled. It reads `needs you` while it is young and **`asking`** once the same question has sat unanswered for `WATCHDOG_ASK_MIN` (15). Then one line with the lane's name and the question's first line goes to the orchestrator — `mux-send orchestrator`, else the lane's parent window — and after `WATCHDOG_ASK_PHONE_MIN` (60) one message goes to the phone. Once each per question. Nothing is ever typed into such a window: the watchdog's own nudges skip it and [`mux-send`](orchestration.md) refuses it, because an Enter would pick an option. The ledger is `asking.tsv` in the state folder.
+
 What `idle` used to hide, decided in this order:
 
 | state | when |
@@ -162,6 +164,13 @@ A window reads `stalled` when all of these hold:
 A lane legitimately waiting on its own job is therefore `background`, not stalled. Past `WATCHDOG_STRANDED` the same window reads `stranded`. `WATCHDOG_STALL_MIN=0` turns it off.
 
 Not to be confused with the **entry** verdict `stalled` in `sched-why.tsv` (an entry the scheduler cannot judge, [`MUXTOPUS_NOTIFY_STALLED`](notifications.md#alerts-when-lanes-silently-stop)): that one is about a schedule entry; this one is about a window.
+
+<a id="relaunch"></a>
+### Relaunch at the context cap
+
+A lane that reaches its context cap writes a `resume here (rN): …` line into its handover and stops. Once its window has been idle `WATCHDOG_RELAUNCH` minutes (5) the watchdog does what a person did by hand: writes `<entry>-rN.md` beside the entry the window came from (same header, `status: pending`, no `after:`, the body prefixed with where to continue), commits what was left uncommitted ([`WATCHDOG_WIP_COMMIT`](configuration.md)), closes the old window and logs both. The new entry launches in the same pass if the budget and memory guards allow it.
+
+It does this only when all of these hold: the handover is open and has the `CHECKPOINT for relaunch` marker, or the window's context is over `WATCHDOG_FRESH_CTX`; the `N` is above the run the window already is; nothing is running in it and nothing is being asked; no pending entry and no `-rN` file for the lane exists; and the lane has a schedule entry to copy. `relaunch: off` in the entry's header opts a lane out. After **8** relaunches the window reads [`asking`](#asking) instead, and the orchestrator, then the phone, are told.
 
 ## Reports to the parent
 

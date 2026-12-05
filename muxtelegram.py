@@ -558,7 +558,8 @@ Replies come within one watchdog pass (at most ~30 s)."""
 STATUS_COLS = ("sid", "name", "pane", "ver", "ctx", "state", "reset", "action", "resumed",
                "spent", "cached", "optout", "model", "idle", "job", "cwd", "wound", "moptout", "pid",
                "said", "tags")
-STATE_WORDS = (("working", "working"), ("waiting", "needs you"), ("idle", "idle"),
+STATE_WORDS = (("working", "working"), ("waiting", "needs you"), ("asking", "asking"),
+               ("idle", "idle"),
                ("limited", "limit hit"), ("due", "due"), ("stalled", "stalled"), ("stranded", "stranded"),
                ("paused", "paused"), ("queued", "queued"), ("error", "error"),
                ("background", "background"), ("orchestrating", "orchestrating"),
@@ -717,7 +718,7 @@ def status_text(profile: str) -> tuple[str, dict]:
 
 def cmd_keyboard(profile: str, c: dict) -> tuple[str, list]:
     return issue("cmd:" + secrets.token_hex(4), "cmd", profile, [
-        ("Needs you (%d)" % c["states"]["waiting"], "needs"),
+        ("Needs you (%d)" % (c["states"]["waiting"] + c["states"].get("asking", 0)), "needs"),
         ("Questions (%d)" % c["questions"], "questions"),
         ("Blocked (%d)" % c["blocked"], "blocked"),
         ("Refresh", "refresh")], {}, "")
@@ -980,7 +981,7 @@ def handle_cmd_button(q: dict, d: dict) -> None:
     answer_cb(q["id"], "on its way")
     log("status button %s (%s)" % (action, label(p)))
     if action == "needs":
-        if not any(s.get("state") == "waiting" for s in sessions(p)):
+        if not any(s.get("state") in ("waiting", "asking") for s in sessions(p)):
             send("%s: nothing is at a prompt" % label(p))
         else:
             cmd_pending([p], only="needs")

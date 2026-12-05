@@ -325,6 +325,17 @@ case "$LOST_RENUDGE_MIN" in ''|*[!0-9]*) LOST_BAD="${LOST_BAD:+$LOST_BAD; }WATCH
 # sweep's closure rule (report_close). off by default: closing is the one
 # thing here that cannot be taken back.
 CLOSE_FINISHED="${WATCHDOG_CLOSE_FINISHED:-off}"
+# A question menu left unanswered: how long until the state reads `asking`
+# and the orchestrator is told, and until the phone is. 0 turns each off.
+ASK_MIN="${WATCHDOG_ASK_MIN:-15}"
+case "$ASK_MIN" in ''|*[!0-9]*) ASK_MIN=15 ;; esac
+ASK_PHONE_MIN="${WATCHDOG_ASK_PHONE_MIN:-60}"
+case "$ASK_PHONE_MIN" in ''|*[!0-9]*) ASK_PHONE_MIN=60 ;; esac
+# A lane that stopped at its context cap is relaunched fresh once it has sat
+# idle this many minutes (off: never), at most RELAUNCH_MAX times.
+RELAUNCH="${WATCHDOG_RELAUNCH:-5}"
+case "$RELAUNCH" in off) ;; ''|*[!0-9]*) RELAUNCH=5 ;; esac
+RELAUNCH_MAX=8
 # THE LEDGER of what has been reported:  key <TAB> first-seen <TAB> last-sent
 # A key is kind:window:pane. Rewritten every pass with only the keys still
 # true, so a problem that ends is forgotten and comes back as new.
@@ -458,6 +469,51 @@ prompt_scan() {
     esac
   done <<<"$out"
   PROMPT_BOX="${PROMPT_BOX%$'\n'}"
+  return 0
+}
+
+# A SELECTION MENU NOBODY HAS ANSWERED (AskUserQuestion and its kin).
+# prompt_scan knows four permission questions by their words; an
+# AskUserQuestion asks anything at all, so it matched none of them. MEASURED
+# 2026-12-05: a lane sat 3.7 h on such a menu, published as `idle`. The words
+# that ARE fixed are the footer's, "Enter to select".
+#
+# ANCHORED AT THE BOTTOM: the footer must be one of the last three non-blank
+# lines (a menu replaces the input box, so nothing is under it), and a
+# numbered first option must sit above it -- a transcript that quotes the
+# footer has an input box below the quote.
+#
+# menu_scan TEXT -> 0 when TEXT ends at such a menu, setting
+#   MENU_Q     the question's first line
+#   MENU_SHA   12 hex of question..footer with ❯ blanked, so a moved cursor is
+#              the same question and a new question is not
+menu_scan() {
+  local text="$1" out
+  MENU_Q=""; MENU_SHA=""
+  [[ "$text" == *"Enter to select"* ]] || return 1
+  out="$(printf '%s\n' "$text" | awk '
+    { sub(/[ \t]+$/, ""); l[NR] = $0 }
+    END {
+      for (i = NR; i >= 1 && seen < 3; i--) {
+        if (l[i] ~ /^[ \t]*$/) continue
+        seen++
+        if (l[i] ~ /^([ \t]|│)*Enter to select/) { f = i; break }
+      }
+      if (!f) exit 1
+      for (i = f - 1; i >= 1 && i > f - 60; i--) if (l[i] ~ /^([ \t]|│)*(❯ +)?1\. /) { o = i; break }
+      if (!o) exit 1
+      i = o - 1
+      while (i >= 1 && l[i] ~ /^([ \t]|│)*$/) i--
+      q = o
+      for (; i >= 1; i--) {
+        if (l[i] ~ /^([ \t]|│)*$/ || l[i] ~ /^[ \t]*(─|☐|☒|←|●|⎿)/) break
+        q = i
+      }
+      s = l[q]; sub(/^([ \t]|│)+/, "", s); sub(/([ \t]|│)+$/, "", s); print "Q " s
+      for (i = q; i <= f; i++) { s = l[i]; gsub("❯", " ", s); print "S " s }
+    }')" || return 1
+  MENU_SHA="$(sed -n 's/^S //p' <<<"$out" | sha1sum)"; MENU_SHA="${MENU_SHA:0:12}"
+  MENU_Q="$(sed -n 's/^Q //p' <<<"$out" | tr '\t' ' ')"
   return 0
 }
 
@@ -4571,6 +4627,13 @@ sched_check_one() {
   fi
   kv "finish with" "handover.sh done $slug"
   sched_check_lane_env "$f" || rcout=1
+  # Only an entry still to run: a launched one ran somewhere.
+  case "$st" in
+    ''|pending)
+      if host_refuses_lanes "$(MEM_HELD=0 sched_host "$f")"; then
+        kv "" "-- host: CAN NEVER RUN: $HOST_WHY"; rcout=1
+      fi ;;
+  esac
 
   # WHERE THE WINDOW LANDS, resolved against the live session exactly as the
   # launcher resolves it -- by INDEX, because -t by name errors on duplicates
@@ -4798,7 +4861,9 @@ check_schedules() {
     # which is the more useful sentence; this one only replaces "due".
     # ANOTHER HOST: this machine's memory is not what holds it; that host's
     # lane count and whether it answers are.
-    if [ "$host" != local ]; then
+    if host_refuses_lanes "$host"; then
+      sched_note "$f" held "held: $HOST_WHY"; continue
+    elif [ "$host" != local ]; then
       host_capacity "$host" || { sched_note "$f" held "held: $HOST_WHY"; continue; }
     elif [ "$MEM_HELD" = 1 ]; then
       sched_note "$f" held "$MEM_WHY"; continue
@@ -5870,6 +5935,8 @@ report_collect() {
         [[ ",$tags," == *",asking,"* ]] && d+="; its QUESTIONS file is unanswered"
         report_add "$st" "$st:$name:$pane" "$name" "$pane" "$(report_parent_of "$name")" 0 "$d" ;;
       waiting)
+        # A question menu has its own clock and its own message (ask_pass).
+        [ -n "${MENU_PANE[$pane]-}" ] && continue
         report_add prompt "prompt:$name:$pane" "$name" "$pane" "$(report_parent_of "$name")" 0 \
           "waits at a permission or question prompt nobody has answered" ;;
       due|queued|resume-due)
@@ -5991,14 +6058,14 @@ report_target() {
   fi
   st="${RP_STATE[$pane]}"
   case "$st" in
-    waiting|limited|due|queued|resume-due|paused)
+    waiting|asking|limited|due|queued|resume-due|paused)
       REPORT_WHY="parent $parent is $st"; return 1 ;;
   esac
   if [ "${RP_OPT[$pane]-0}" = 1 ]; then REPORT_WHY="parent $parent is opted out"; return 1; fi
   if [ "$enabled" != 1 ]; then REPORT_WHY="the watchdog is disarmed"; return 1; fi
   # One capture, at the moment of typing: the state is up to a pass old.
   text="$(pane_tmux "$pane" capture-pane -p 2>/dev/null)" || { REPORT_WHY="parent pane $pane is gone"; return 1; }
-  if prompt_scan "$text"; then REPORT_WHY="parent $parent is at a prompt"; return 1; fi
+  if prompt_scan "$text" || menu_scan "$text"; then REPORT_WHY="parent $parent is at a prompt"; return 1; fi
   REPORT_TO="$pane"
   return 0
 }
@@ -6062,7 +6129,7 @@ report_nudge() {
     budget_gate "$prio" 0 || { NUDGE_WHY="${BG_HOLD_WHY:-held by the budget}"; return 1; }
   fi
   text="$(pane_tmux "$pane" capture-pane -p 2>/dev/null)" || { NUDGE_WHY="pane gone"; return 1; }
-  if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text"; then
+  if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text" || menu_scan "$text"; then
     NUDGE_WHY="no longer at its prompt"; return 1
   fi
   msg="$NUDGE_MSG"
@@ -6109,7 +6176,7 @@ done_pass() {
         budget_gate "$prio" 0 || continue
       fi
       text="$(pane_tmux "$pane" capture-pane -p 2>/dev/null)" || continue
-      if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text"; then continue; fi
+      if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text" || menu_scan "$text"; then continue; fi
       text="[muxtopus] A background run of yours finished $(dur_hm "$age") ago and this window has been idle since, so its notification looks lost: $(head -c 500 "$m" | tr '\n\t' '  '). Read its output, then continue from your handover's next step."
       report_type "$pane" "$text" || continue
       mv -f "$m" "$m.nudged"
@@ -6244,7 +6311,7 @@ lost_pass() {
     [ -f "$HANDOVERS/done/STATUS-$slug.md" ] && [ ! -f "$HANDOVERS/STATUS-$slug.md" ] && continue
     pane="$(lane_pane_of "$slug")" || continue
     st="${RP_STATE[$pane]}"
-    case "$st" in waiting|limited|due|queued|resume-due|paused) continue ;; esac
+    case "$st" in waiting|asking|limited|due|queued|resume-due|paused) continue ;; esac
     [ "${RP_OPT[$pane]-0}" = 1 ] && continue
     [[ ",${RP_TAGS[$pane]-}," == *",asking,"* ]] && continue
     if [ "$BUDGET" = on ]; then
@@ -6253,6 +6320,7 @@ lost_pass() {
     fi
     text="$(pane_tmux "$pane" capture-pane -p 2>/dev/null)" || continue
     prompt_scan "$text" && continue
+    menu_scan "$text" && continue
     case "$cause" in
       low-memory*) rest="(low-memory reaper)" ;;
       *) rest="(its process is gone and it wrote no result: the low-memory reaper, a reboot or a kill)" ;;
@@ -6446,6 +6514,181 @@ report_pass() {
   : > "$REPORTS.tmp"
   for key in "${!keep[@]}"; do printf '%s\t%s\n' "$key" "${keep[$key]}" >> "$REPORTS.tmp"; done
   mv "$REPORTS.tmp" "$REPORTS"
+  return 0
+}
+
+# ------------------------------------------------- questions nobody answers
+# asking.tsv: pane, sid, sha, first seen, told at, phoned at, window, the
+# question's first line. A row lives exactly as long as the menu does, so one
+# question is told once and the next one is new.
+ASKING="$STATE_DIR/asking.tsv"
+declare -A MENU_PANE=()
+ASK_ROWS=""
+ask_since() {
+  awk -F'\t' -v p="$1" -v s="$2" '$1==p && $3==s {print $4; exit}' "$ASKING" 2>/dev/null
+}
+
+# Tell whoever orchestrates the lane in pane $1: this machine's configured
+# orchestrator window (mux-send), else the lane's parent window. 0 and
+# TOLD_WHO on success.
+ask_tell() {
+  local name="$1" msg="$2" enabled="$3" parent
+  TOLD_WHO=""
+  [ "$enabled" = 1 ] && [ "$REPORT" = on ] || return 1
+  if "$WD_SRC/mux-send" orchestrator "$msg" >/dev/null 2>&1; then TOLD_WHO="the orchestrator window"; return 0; fi
+  parent="$(report_parent_of "$name")"
+  report_target "$parent" "$enabled" && report_type "$REPORT_TO" "$msg" || return 1
+  TOLD_WHO="its parent $parent"
+  return 0
+}
+
+ask_pass() {
+  local now="$1" enabled="$2" pane sid sha since name q old told phoned age lane where msg tmp
+  [ "$DRY" != 1 ] || return 0
+  [ -n "$ASK_ROWS" ] || { rm -f "$ASKING"; return 0; }
+  report_load
+  tmp="$ASKING.tmp"; : > "$tmp"
+  while IFS=$'\t' read -r pane sid sha since name q; do
+    [ -n "$pane" ] || continue
+    old="$(awk -F'\t' -v p="$pane" -v s="$sha" '$1==p && $3==s {print $5 "\t" $6; exit}' "$ASKING" 2>/dev/null)"
+    told="${old%%$'\t'*}"; phoned="${old#*$'\t'}"
+    [ -n "$told" ] || told=-
+    [ -n "$phoned" ] || phoned=-
+    age=$(( now - since ))
+    lane="$(lane_slug_of "$name")"; [ -n "$lane" ] && [ "$lane" != - ] || lane="$name"
+    if [ "$told" = - ] && [ "$ASK_MIN" -gt 0 ] && [ "$age" -ge $(( ASK_MIN * 60 )) ]; then
+      where="$(report_where "$pane")"
+      msg="[muxtopus] watchdog, a machine report: lane $lane${where:+ ($where)} has sat $(dur_hm "$age") at a question nobody has answered: \"${q:0:200}\". Answer it in that window, or tell the owner."
+      if ask_tell "$name" "$msg" "$enabled"; then
+        told="$now"
+        log "asking: told $TOLD_WHO that $lane has waited $(dur_hm "$age"): ${q:0:200}"
+      fi
+    fi
+    if [ "$phoned" = - ] && [ "$ASK_PHONE_MIN" -gt 0 ] && [ "$age" -ge $(( ASK_PHONE_MIN * 60 )) ] \
+       && [ "$NOTIFY_READY" = 1 ]; then
+      notify_send "" "" "still asking: $lane" "unanswered for $(dur_hm "$age"): ${q:0:200}"
+      phoned="$now"
+      log "asking: told the phone that $lane has waited $(dur_hm "$age")"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pane" "$sid" "$sha" "$since" "$told" "$phoned" "$name" "$q" >> "$tmp"
+  done <<<"$ASK_ROWS"
+  mv "$tmp" "$ASKING"
+  return 0
+}
+
+# ------------------------------------------- relaunch after a checkpoint
+# A LANE AT ITS CONTEXT CAP writes `resume here (rN)` into its handover and
+# stops: the window is spent and a fresh one is to be opened from the file.
+# MEASURED 2026-12-05: nobody did until an orchestrator wrote the -rN
+# schedule entry by hand. relaunch_judge decides (in the session loop);
+# relaunch_pass writes the entry and closes the old window.
+RELAUNCHED="$STATE_DIR/relaunched.tsv"   # lane, run, when
+RELAUNCH_ROWS=""
+
+# The newest run a handover asks for: the highest N of `resume here (rN`.
+# Sets RL_N and RL_LINE. A plain `resume here:` line (every lane keeps one as
+# its hourly note) is not a request.
+relaunch_asked() {
+  local f="$HANDOVERS/STATUS-$1.md" line n
+  RL_N=0; RL_LINE=""
+  [ -f "$f" ] || return 1
+  while IFS= read -r line; do
+    [[ "$line" =~ [Rr][Ee][Ss][Uu][Mm][Ee]\ [Hh][Ee][Rr][Ee]\ *\([Rr]([0-9]{1,3}) ]] || continue
+    n=$(( 10#${BASH_REMATCH[1]} ))
+    [ "$n" -gt "$RL_N" ] && { RL_N="$n"; RL_LINE="${line:0:300}"; }
+  done < <(grep -i 'resume here' "$f" 2>/dev/null)
+  [ "$RL_N" -gt 0 ]
+}
+
+# relaunch_judge LANE STATE IDLE CTX TAGS TEXT -> 0 with RL_VERDICT=go|max.
+# EVERY CONDITION HERE GUARDS A WINDOW BEING CLOSED, so a doubt is a no:
+#   a spent window: idle for RELAUNCH minutes, nothing running, nothing asked,
+#     and either the CHECKPOINT marker or a context over WATCHDOG_FRESH_CTX;
+#   a request this run did not already answer: N above the run its own entry
+#     is (`...-rK.md`; any other name is run 1);
+#   nobody else on it: no pending entry for the lane, no -rN entry already;
+#   an entry to copy, without `relaunch: off`.
+relaunch_judge() {
+  local lane="$1" st="$2" idle="$3" ctx="$4" tags="$5" text="$6" src cur=1 f count
+  RL_VERDICT=""; RL_SRC=""; RL_OUT=""
+  [ "$RELAUNCH" != off ] && [ -d "$SCHEDULES" ] || return 1
+  case "$st" in idle|handed-off|stalled|stranded|orchestrating) ;; *) return 1 ;; esac
+  [ "$idle" -ge $(( RELAUNCH * 60 )) ] 2>/dev/null || return 1
+  [[ ",$tags," == *",asking,"* ]] && return 1
+  [ -f "$HANDOVERS/STATUS-$lane.md" ] || return 1
+  relaunch_asked "$lane" || return 1
+  at_cap_checkpoint "$lane" || [ "$ctx" -ge "${WATCHDOG_FRESH_CTX:-150000}" ] 2>/dev/null || return 1
+  src="$(tree_field "$lane" 6)"
+  case "$src" in *.md) ;; *) return 1 ;; esac
+  [ -f "$SCHEDULES/$src" ] || return 1
+  [[ "$src" =~ -r([0-9]+)\.md$ ]] && cur=$(( 10#${BASH_REMATCH[1]} ))
+  [ "$RL_N" -gt "$cur" ] || return 1
+  [ "$(sched_field "$SCHEDULES/$src" relaunch)" != off ] || return 1
+  for f in "$SCHEDULES"/*.md; do
+    [ -f "$f" ] || continue
+    [ "$(sched_field "$f" status)" = pending ] && [ "$(sched_slug "$f")" = "$lane" ] && return 1
+  done
+  RL_OUT="${src%.md}"
+  [[ "$RL_OUT" =~ ^(.*)-r[0-9]+$ ]] && RL_OUT="${BASH_REMATCH[1]}"
+  RL_OUT="$RL_OUT-r$RL_N.md"
+  [ ! -e "$SCHEDULES/$RL_OUT" ] || return 1
+  grep -q "esc to interrupt" <<<"$text" && return 1
+  pane_footer_busy "$text" && return 1
+  prompt_scan "$text" && return 1
+  RL_SRC="$src"
+  count="$(awk -F'\t' -v l="$lane" -v since=$(( $(date +%s) - 1209600 )) '$1==l && $3>since' "$RELAUNCHED" 2>/dev/null | grep -c '')"
+  if [ "$count" -ge "$RELAUNCH_MAX" ]; then RL_VERDICT=max; else RL_VERDICT=go; fi
+  return 0
+}
+
+# The -rN entry: the source's header as a new pending entry (no after:, it has
+# run), the body prefixed with where to continue.
+relaunch_write() {
+  local lane="$1" src="$SCHEDULES/$2" out="$SCHEDULES/$3" n="$4" line="$5"
+  {
+    awk '/^---$/ { exit }
+         /^(at|status|after|launched|created|title|slug|replaces|resume):/ { next }
+         NF { print }' "$src"
+    printf 'at: %s\n' "$(date '+%Y-%m-%d %H:%M')"
+    printf 'title: %s-r%s\n' "$lane" "$n"
+    printf 'slug: %s\n' "$lane"
+    printf 'status: pending\n'
+    printf 'created: %s\n' "$(date '+%Y-%m-%d %H:%M')"
+    printf 'launched:\n'
+    printf -- '---\n'
+    printf '[muxtopus relaunch] You are lane %s, run r%s: the previous window stopped at its context cap and was closed. Read your handover {{HANDOVER}} FIRST and continue from its newest "resume here (r%s)" lines, which begin:\n' "$lane" "$n" "$n"
+    printf '  %s\n' "$line"
+    printf 'Check git status and git log before changing anything. The original brief follows.\n'
+    printf '[end of relaunch note]\n\n'
+    sched_body "$src" | awk '/^\[muxtopus relaunch\]/ { skip = 1 }
+                             skip { if ($0 == "[end of relaunch note]") { skip = 0; gap = 1 } next }
+                             gap && $0 == "" { gap = 0; next }
+                             { gap = 0; print }'
+  } > "$out.tmp" && mv -f "$out.tmp" "$out"
+}
+
+relaunch_pass() {
+  local enabled="$1" lane pane n src out cwd name line wid
+  [ -n "$RELAUNCH_ROWS" ] || return 0
+  while IFS=$'\t' read -r lane pane n src out cwd name line; do
+    [ -n "$lane" ] || continue
+    if [ "$DRY" = 1 ]; then echo "WOULD-RELAUNCH $lane as $out and close $name (pane $pane)"; continue; fi
+    [ "$enabled" = 1 ] || continue
+    # By list, never display-message: that answers for the CURRENT window
+    # when the pane is gone, and this one is about to be killed.
+    wid="$(mux_tmux list-panes -a -F '#{pane_id} #{window_id}' 2>/dev/null | awk -v p="$pane" '$1==p {print $2}')"
+    [ -n "$wid" ] || continue
+    # What the old window left uncommitted is committed before it goes.
+    wip_commit_logged "$lane" "$cwd" "at its context cap, before its relaunch"
+    relaunch_write "$lane" "$src" "$out" "$n" "$line" || { log "relaunch $lane: could not write $out -- the window stays"; continue; }
+    printf '%s\t%s\t%s\n' "$lane" "$n" "$(date +%s)" >> "$RELAUNCHED"
+    if mux_tmux kill-window -t "$wid" 2>/dev/null; then
+      awk -F'\t' -v p="$pane" '$3 != p' "$STATUS" > "$STATUS.rl" && mv -f "$STATUS.rl" "$STATUS"
+      log "relaunch $lane: wrote $out (from $src) and closed $name ($wid, pane $pane) -- its handover asks for r$n"
+    else
+      log "relaunch $lane: wrote $out (from $src); could NOT close $name ($wid)"
+    fi
+  done <<<"$RELAUNCH_ROWS"
   return 0
 }
 
@@ -6707,6 +6950,28 @@ sched_host() {
   esac
 }
 
+# A HOST THAT NEVER TAKES A LANE. MEASURED 2026-12-05: entries sat `held:
+# deck takes no lanes` with nothing said when they were written. A named host
+# takes lanes only with `lanes =` above 0 in hosts.conf; this machine takes
+# them unless its own [local] section says `lanes = 0`. 0 when HOST is such a
+# host, with HOST_WHY naming the ones that do take lanes.
+host_refuses_lanes() {
+  local h="$1" cap n valid=""
+  cap="$(mux_host_get "$h" lanes)"
+  if [ "$h" = local ]; then
+    [ "$cap" = 0 ] || return 1
+  else
+    case "$cap" in ''|*[!0-9]*|0) ;; *) return 1 ;; esac
+  fi
+  [ "$(mux_host_get local lanes)" = 0 ] || valid="local"
+  for n in $(mux_host_names); do
+    [ "$n" = local ] && continue
+    case "$(mux_host_get "$n" lanes)" in ''|*[!0-9]*|0) ;; *) valid+="${valid:+, }$n" ;; esac
+  done
+  HOST_WHY="$([ "$h" = local ] && printf 'this machine' || printf '%s' "$h") takes no lanes (lanes = in hosts.conf); hosts that do: ${valid:-none}"
+  return 0
+}
+
 # May HOST take one more lane now? 0, or 1 with HOST_WHY. Its lanes are the
 # claude sessions in its last status.tsv (the dashboard window aside).
 host_capacity() {
@@ -6928,12 +7193,14 @@ pass() {
 
   local f pid sid pane paneid ver st kind cwd tr ctx name text reset epoch state acted
   local spent rd resumed model optout idle jobid cwd turn_at said wound moptout
+  local menu prev_state
   local prev lane stranded pprev since hkey limkind tags
   # Rebuilt lazily, once per pass at most, by the stranded test below.
   SCHED_NAMED=""; SCHED_UNDER=""
   SNAP_SID=(); SNAP_PID=(); SNAP_CWD=()
   BUDGET_Q=()
   TAG_WAIT=()
+  ASK_ROWS=""; MENU_PANE=(); RELAUNCH_ROWS=""
   proc_scan
   tag_prio_map
   notify_begin
@@ -7049,6 +7316,11 @@ pass() {
       fi
     fi
 
+    # A QUESTION MENU (menu_scan): never `idle`, never stranded or stalled,
+    # and never typed into -- an Enter would answer it.
+    menu=0
+    [ "$state" = idle ] && [ -n "$paneid" ] && menu_scan "$text" && menu=1
+
     # WHAT ITS PROCESS TREE IS DOING (window_tags): the tags, and whether a
     # tool shell the turn started is still running.
     window_tags "$pid" "$([ "$state" = working ] && echo 1)"
@@ -7148,7 +7420,7 @@ pass() {
       if [ -n "$hkey" ] && [ "$now" -ge $(( hkey + GRACE )) ] \
          && ! prompted_near "$sid" "$hkey" \
          && wound_lane_open "$name" \
-         && ! prompt_scan "$text"; then
+         && ! prompt_scan "$text" && [ "$menu" = 0 ]; then
         state=resume-due
         if [ "$optout" = 1 ]; then
           acted="opted-out"
@@ -7198,13 +7470,23 @@ pass() {
     # and this week showed what four of them cost.
     prev="$(awk -F'\t' -v s="$sid" '$1==s{v=$6} END{print v}' "$STATUS" 2>/dev/null)"
 
+    prev_state="$(awk -F'\t' -v s="$sid" '$1==s{v=$6} END{print v}' "$STATUS" 2>/dev/null)"
     # WAITING: AN IDLE PANE THAT IS REALLY A QUESTION. The pane text is the
     # capture taken above, so this costs no tmux fork, and nothing at all for
     # a pane with no numbered option on screen. Seen on TWO consecutive passes
     # with the same prompt, so a dialog that flashes past is not news. Decided
     # before the stranded test: a lane at a prompt is not stranded, it is
     # asking. Like stranded, a fact shown to a human and never a trigger.
-    if [ "$state" = idle ] && [ -n "$paneid" ] && prompt_scan "$text"; then
+    if [ "$menu" = 1 ] && [ "$state" = idle ]; then
+      # `waiting` while it is young, `asking` from WATCHDOG_ASK_MIN; who is
+      # told, and when, is ask_pass's.
+      since="$(ask_since "$paneid" "$MENU_SHA")"; since="${since:-$now}"
+      state=waiting
+      [ "$ASK_MIN" -gt 0 ] && [ $(( now - since )) -ge $(( ASK_MIN * 60 )) ] && state=asking
+      MENU_PANE[$paneid]=1
+      ASK_ROWS+="$paneid"$'\t'"$sid"$'\t'"$MENU_SHA"$'\t'"$since"$'\t'"$name"$'\t'"$MENU_Q"$'\n'
+      [ "$state" = "$prev_state" ] || log "$state: $name (pane $paneid) at a question menu: $MENU_Q"
+    elif [ "$state" = idle ] && [ -n "$paneid" ] && prompt_scan "$text"; then
       pprev="${NOTIFY_PROMPT_PREV[$paneid]-}"; since="$now"
       if [ -n "$pprev" ] && [ "${pprev%%$'\t'*}" = "$PROMPT_SHA" ]; then
         since="${pprev#*$'\t'}"; state=waiting
@@ -7281,7 +7563,7 @@ pass() {
         state=stalled
       fi
     fi
-    if [ "$state" = stalled ] && [ "$prev" != stalled ]; then
+    if [ "$state" = stalled ] && [ "$prev" != stalled ] && [ "$prev" != asking ]; then
       log "stalled: $name idle $(dur_hm "$idle") at its prompt with an open handover ($HANDOVERS/STATUS-$lane.md) and nothing running"
     fi
 
@@ -7325,6 +7607,19 @@ pass() {
       case "${TAG_PRIO[$lane]-p1}" in p1) ;; *) tags+="${tags:+,}${TAG_PRIO[$lane]}" ;; esac
     fi
     [[ "$text" == *"Compacting conversation"* ]] && tags+="${tags:+,}compacting"
+    # Spent at its context cap and asking for a fresh run (relaunch_judge).
+    if [ -n "$lane" ] && [ "$lane" != - ] && [ -n "$paneid" ] && [ "$optout" != 1 ] \
+       && relaunch_judge "$lane" "$state" "$idle" "$ctx" "$tags" "$text"; then
+      if [ "$RL_VERDICT" = go ]; then
+        RELAUNCH_ROWS+="$lane"$'\t'"$paneid"$'\t'"$RL_N"$'\t'"$RL_SRC"$'\t'"$RL_OUT"$'\t'"${cwd:--}"$'\t'"$name"$'\t'"${RL_LINE//$'\t'/ }"$'\n'
+      else
+        # No more relaunches: it is a question for a person now (ask_pass).
+        state=asking; MENU_PANE[$paneid]=1
+        since="$(ask_since "$paneid" relaunch-max)"; since="${since:-$now}"
+        ASK_ROWS+="$paneid"$'\t'"$sid"$'\t'relaunch-max$'\t'"$since"$'\t'"$name"$'\t'"relaunched $RELAUNCH_MAX times and stopped at its context cap again: relaunch it by hand or re-plan"$'\n'
+        [ "$prev_state" = asking ] || log "asking: $name has been relaunched $RELAUNCH_MAX times and asks for r$RL_N"
+      fi
+    fi
     # A run of its own stopped before it finished, not yet requeued (lost_pass).
     [ -n "$lane" ] && [ "$lane" != - ] && compgen -G "$DONE_DIR/$lane/*.lost" >/dev/null && tags+="${tags:+,}lost"
 
@@ -7352,6 +7647,8 @@ pass() {
 
   tag_servers "$tmp"
   mv "$tmp" "$STATUS"
+  # Before the schedules, so the entry it writes launches in this pass.
+  relaunch_pass "$enabled"
   # The other hosts' lanes, before anything below judges or reports them.
   hosts_pass
   units_pass
@@ -7389,6 +7686,7 @@ pass() {
   # the report can say what stopped it.
   lost_pass "$now" "$enabled"
   report_pass "$now" "$enabled"
+  ask_pass "$now" "$enabled"
   done_pass "$now" "$enabled"
   check_update "$now"
   notify_end
