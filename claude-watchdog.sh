@@ -15,6 +15,8 @@
 #                                     one ending in '-' that is none of
 #                                     those checks every entry it prefixes;
 #                                     add --body to see the exact paste)
+#   claude-watchdog.sh --sync-inputs ENTRY  copy a host: entry's declared inputs:
+#                                    to its host (never a private path)
 #   claude-watchdog.sh --on|--off    enable/disable acting (the dashboard's 'w')
 #   claude-watchdog.sh --optout ID   never prompt that session (dashboard: space)
 #   claude-watchdog.sh --optin ID    undo it
@@ -637,7 +639,7 @@ case "${1:---once}" in
              case "${2:-}" in --body) CHECK_ARG=""; CHECK_BODY=1 ;; esac
              case "${3:-}" in --body) CHECK_BODY=1 ;; esac ;;
   --install|--uninstall) MODE="${1#--}" ;;
-  -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
   *) echo "unknown option: $1" >&2; exit 2 ;;
 esac
 
@@ -1798,10 +1800,13 @@ inputs_tell() {
   if "$WD_SRC/mux-send" orchestrator "$msg" >/dev/null 2>&1; then to="the orchestrator window"
   else
     parent="$(sched_parent "$f")"
-    if [ -n "$parent" ] && pane="$(lane_pane_of "$parent")" && "$WD_SRC/mux-send" "$pane" "$msg" >/dev/null 2>&1; then to="its parent $parent"; fi
+    # The tree's pane for it: this runs before the pass has scanned the windows.
+    [ -n "$parent" ] && pane="$(tree_field "$parent" 4)"
+    case "${pane:-}" in %*) "$WD_SRC/mux-send" "$pane" "$msg" >/dev/null 2>&1 && to="its parent $parent" ;; esac
   fi
   { grep -vF -- "$b"$'\t' "$INPUTS_TOLD" 2>/dev/null; printf '%s\n' "$key"; } > "$INPUTS_TOLD.tmp" && mv -f "$INPUTS_TOLD.tmp" "$INPUTS_TOLD"
-  log "schedule $b: ${to:+told $to: }${to:-nobody could be told (no MUXTOPUS_ORCHESTRATOR window, no parent window): }$INPUTS_WHY"
+  if [ -n "$to" ]; then log "schedule $b: told $to: $INPUTS_WHY"
+  else log "schedule $b: nobody could be told (no MUXTOPUS_ORCHESTRATOR window, no parent window): $INPUTS_WHY"; fi
 }
 inputs_clear() {   # the entry launched, or has no missing input any more
   local b; b="$(basename "$1")"

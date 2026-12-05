@@ -107,6 +107,9 @@ KEYS = {
     # Where a scheduled entry without a `host:` runs: here (unset), a host
     # from hosts.conf, or name:held -- there while the memory guard holds.
     "MUXTOPUS_LANE_HOST": None,
+    # The window `mux-send orchestrator` types into from THIS machine: a
+    # tmux target here, or <host>/<target> for a window on a hosts.conf host.
+    "MUXTOPUS_ORCHESTRATOR": None,
     "CLAUDE_USAGE_MAX_AGE": "20",
     "CLAUDE_USAGE_MODEL": None,
     "CLAUDE_CONTEXT_WINDOW": "1000000",

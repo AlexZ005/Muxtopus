@@ -9,3 +9,10 @@
 - When the budget's hard line tells a lane to checkpoint, the watchdog first commits what is in the lane's worktree as `wip: <slug> checkpoint`, on the lane's own branch; a lane that stopped at its context cap gets the same commit once. A lane that runs out before it can answer has lost nothing.
 - It never pushes, and it never commits on a default branch, a detached HEAD or in the middle of a merge or rebase; a clean tree is left alone. The log says what it did or why not.
 - `WATCHDOG_WIP_COMMIT=off` turns it off.
+
+## schedules: a brief declares the files it needs, and the orchestrator has an address
+
+- A schedule entry may list `inputs:` -- paths relative to `~/.code`. Right before the launch they are tested on the machine that will run the lane (a `host:` entry's host is asked before the hand-over); if one is missing the lane is not started. The entry reads `blocked: inputs missing: ...` in the dashboard, the orchestrator is told once, and it launches on the first pass that finds them all.
+- `claude-watchdog.sh --sync-inputs <entry>` copies a `host:` entry's inputs to its host when you ask. Nothing is copied on its own.
+- A security or private tree (`sec-*`, `.private-sec*`, a security lane's handover) is never an input: `mux-lint schedule` fails on it, the entry is stalled, and `--sync-inputs` refuses it -- by name, inside a listed folder and through a link.
+- `mux-send orchestrator <text>` types into this machine's orchestrator window, set once per machine with `MUXTOPUS_ORCHESTRATOR` (`claude:2`, or `<host>/claude:2` for an orchestrator on another machine). A lane handed to another machine no longer reaches whichever window happens to be number 2 there. The lane template tells every lane to use it.
