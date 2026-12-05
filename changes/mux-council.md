@@ -16,3 +16,8 @@
 - `claude-watchdog.sh --sync-inputs <entry>` copies a `host:` entry's inputs to its host when you ask. Nothing is copied on its own.
 - A security or private tree (`sec-*`, `.private-sec*`, a security lane's handover) is never an input: `mux-lint schedule` fails on it, the entry is stalled, and `--sync-inputs` refuses it -- by name, inside a listed folder and through a link.
 - `mux-send orchestrator <text>` types into this machine's orchestrator window, set once per machine with `MUXTOPUS_ORCHESTRATOR` (`claude:2`, or `<host>/claude:2` for an orchestrator on another machine). A lane handed to another machine no longer reaches whichever window happens to be number 2 there. The lane template tells every lane to use it.
+
+## dashboard: a pending entry says what it is waiting for and how long one like it takes
+
+- In the schedules view a pending entry held by `after:` reads `waiting for: <lane>` on its own row (two lanes named, more counted), not only in the line for the entry under the cursor.
+- An entry that has not finished reads `usually ~40 min` when at least three finished entries with the same template and model exist: the median of their run times. Fewer than three, or an entry with neither a template nor a model, shows no figure.

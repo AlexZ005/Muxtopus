@@ -216,6 +216,11 @@ A `{{NAME}}` outside that table is left in the paste as **literal text** and war
 
 ![The schedules view: every entry with its status, and the executor's own why for the one under the cursor](screens/schedules.png)
 
+**What a row is waiting for, and how long one like it takes.** A wave is read as a whole, so two things are on the row itself, dim, after the title — no graph:
+
+- `waiting for: <lane>` on a pending entry whose `after:` names a lane with no handover in `done/` yet; two lanes are named, more are counted (`waiting for: a, b (+2)`). The verdict line under the table stays the authority: an exited window releases an `after:` too, which the row learns a pass later.
+- `usually ~40 min` (`usually ~2h10` from ninety minutes) on an entry that has not finished, when at least three finished entries have the same `template:` and `model:`. It is the **median** of their run times — `launched:` to the mtime of the lane's handover in `done/` — so one lane that sat at a limit overnight does not move it. Under three runs there is no figure, and an entry with neither a template nor a model never gets one. Runs under a minute or over a week are not counted.
+
 | key | |
 |---|---|
 | `↑` `↓` | pick an entry; the WHY panel under the table explains the one under the cursor |
