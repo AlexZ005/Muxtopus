@@ -186,7 +186,68 @@ MUXTOPUS_SLUG=job "$MD" stop inshell 2>"$SB/stop.err"; rc=$?
 check "stop refuses a run in its shell's process group (exit 2)" [ "$rc" = 2 ] && grep -q 'not detached' "$SB/stop.err"
 kill "$ip" 2>/dev/null; pkill -P "$ip" 2>/dev/null; wait "$ip" 2>/dev/null
 
+echo "== WATCHDOG_LOST_RUN_RETRIES / _COOLDOWN: more than twice, with a pause; the attempts log; mux-done retry"
+# The section above leaves inshell.run behind with its process killed: that
+# is a lost run too, and it would be asked about alongside this one.
+MUXTOPUS_SLUG=job "$MD" ack; rm -f "$D"/*.run
+setkey WATCHDOG_LOST_RUN_RETRIES 3
+setkey WATCHDOG_LOST_RUN_COOLDOWN 10
+n="$(nlost job)"
+start_run cold; reap "$RUN_PID"; pass
+check "the first ask" [ "$(nlost job)" = $(( n + 1 )) ]
+check "..is one line in the attempts log" [ "$(wc -l < "$D/cold.tries")" = 1 ] && grep -qP '\twatchdog\task 1 of 3\tloss 1$' "$D/cold.tries"
+check "..and the log names the limit and the pause" grep -q 'cold lost 1 time(s), nudge 1 of 3, next not before 10m' "$ST/log"
+age_nudge cold 9; pass
+check "inside the cooldown: nothing typed" [ "$(nlost job)" = $(( n + 1 )) ]
+age_nudge cold 11; pass
+check "after it: the second ask" [ "$(nlost job)" = $(( n + 2 )) ]
+age_nudge cold 11; pass
+check "..and a third, which the old fixed two never sent" [ "$(nlost job)" = $(( n + 3 )) ] && grep -q 'Third notice: Your run cold' <<<"$(heard job | tail -1)"
+age_nudge cold 11; pass
+check "no fourth: the limit is 3" [ "$(nlost job)" = $(( n + 3 )) ] && [ "$(wc -l < "$D/cold.tries")" = 3 ]
+check "..the parent hears it was not requeued" grep -q 'lost: job cold .*the lane told 3x.*and it has not requeued it' <<<"$(heard orch)"
+out="$(MUXTOPUS_SLUG=job "$MD" list)"
+check "mux-done list prints the attempts under the lost run" [ "$(grep -c '^  attempt .*watchdog, ask [123] of 3 (loss 1)' <<<"$out")" = 3 ]
+# By hand: the same command, in the same folder, the count carried.
+MUXTOPUS_SLUG=job "$MD" retry nosuch 2>"$SB/retry.err"; rc=$?
+check "retry refuses a label that is not lost (exit 1)" [ "$rc" = 1 ] && grep -q 'no lost run nosuch' "$SB/retry.err"
+MUXTOPUS_SLUG=job setsid "$MD" retry cold >/dev/null 2>&1 & RUN_PID=$!
+for _ in $(seq 50); do [ -f "$D/cold.run" ] && break; sleep 0.1; done
+check "mux-done retry starts the label again" [ -f "$D/cold.run" ] && [ ! -f "$D/cold.lost" ]
+check "..the same command, word for word" grep -qF "sleep\\ 300" "$D/cold.run" && grep -q 'e2e-slot' "$D/cold.run"
+check "..the lost count carried" [ "$(cut -f4 "$D/cold.run")" = 1 ]
+check "..and the attempt logged as by hand" grep -qP '\tmux-done retry\tby hand\t-$' "$D/cold.tries"
+MUXTOPUS_SLUG=job "$MD" retry cold 2>"$SB/retry.err"; rc=$?
+check "retry refuses a run that is running" [ "$rc" = 1 ] && grep -q 'not lost\|is running\|no lost run' "$SB/retry.err"
+reap "$RUN_PID"
+# Not renamed by a pass yet: a dead .run is lost all the same.
+MUXTOPUS_SLUG=job "$MD" retry cold >/dev/null 2>&1 & rp=$!
+for _ in $(seq 50); do [ "$(cut -f4 "$D/cold.run" 2>/dev/null)" = 2 ] && break; sleep 0.1; done
+check "retry takes a dead .run the watchdog has not renamed yet" [ "$(cut -f4 "$D/cold.run")" = 2 ]
+kill "$rp" 2>/dev/null; pkill -P "$rp" 2>/dev/null; wait "$rp" 2>/dev/null
+MUXTOPUS_SLUG=job "$MD" ack cold; rm -f "$D/cold.run"
+check "ack clears the attempts log too" [ ! -f "$D/cold.tries" ]
+printf '1\twatchdog\task 1 of 3\tloss 1\n' > "$D/fine.tries"
+MUXTOPUS_SLUG=job "$MD" run fine -- true >/dev/null 2>&1
+check "a run that finishes leaves no attempts log" [ ! -f "$D/fine.tries" ]
+MUXTOPUS_SLUG=job "$MD" ack
+# 0: the lane is not asked, the parent hears at once.
+setkey WATCHDOG_LOST_RUN_RETRIES 0
+n="$(nlost job)"
+start_run never; reap "$RUN_PID"; pass
+check "RETRIES=0: nothing typed to the lane" [ "$(nlost job)" = "$n" ] && [ -f "$D/never.lost" ]
+check "..and the parent hears at once, with what to run by hand" grep -q 'lost: job never .*WATCHDOG_LOST_RUN_RETRIES=0.*mux-done retry never' <<<"$(heard orch)"
+MUXTOPUS_SLUG=job "$MD" ack
+# A typo is the default, said in the log; never "no asks".
+setkey WATCHDOG_LOST_RUN_RETRIES lots
+n="$(nlost job)"
+start_run typo; reap "$RUN_PID"; pass
+check "not a number: the default, and the lane is still asked" [ "$(nlost job)" = $(( n + 1 )) ] && grep -q "WATCHDOG_LOST_RUN_RETRIES='lots' is not a number: using 2" "$ST/log"
+MUXTOPUS_SLUG=job "$MD" ack
+setkey WATCHDOG_LOST_RUN_RETRIES 2; setkey WATCHDOG_LOST_RUN_COOLDOWN 30
+
 echo "== the config key"
+check "WATCHDOG_LOST_RUN_RETRIES and _COOLDOWN are config keys" grep -q '^WATCHDOG_LOST_RUN_RETRIES=2' "$REPO/profile.sh" && grep -q '^WATCHDOG_LOST_RUN_COOLDOWN=30' "$REPO/profile.sh"
 check "WATCHDOG_LOST_RUN_NUDGE is a config key" grep -q '^WATCHDOG_LOST_RUN_NUDGE=on' "$REPO/profile.sh"
 
 sb_done

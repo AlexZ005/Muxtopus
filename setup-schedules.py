@@ -199,6 +199,10 @@ PR, do not touch another lane's files. Keep {{HANDOVER}} current with a
 "For the orchestrator" section: what the docs and changelog should say.
 Where the brief below says otherwise -- a wave whose lanes push and open
 PRs -- the brief wins.
+To tell the orchestrator something, run `mux-send orchestrator "<one line>"`
+-- never a window number: `orchestrator` is this machine's configured
+address for it, and window 2 here may be somebody else. If it answers that
+none is configured, say so in {{HANDOVER}} and carry on.
 
 """,
     "integrate.md": """\

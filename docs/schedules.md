@@ -44,6 +44,7 @@ The new window opens right after its `window:` target, named for its slug, and t
 | `slug` | no | `[A-Za-z0-9._-]`, ≤ 32 | pins [the lane's name](#the-slug-is-the-lanes-name-in-four-places) and wins over the title |
 | `window` | no | a tmux window name | insert the new window after this one. When it names a live window it also becomes the parent |
 | `after` | no | slugs, comma or space separated | hold until [every named lane is done](#after-slug-slug) |
+| `inputs` | no | paths relative to `~/.code`, comma or space separated | [the files the brief needs](#inputs-the-files-a-brief-needs): tested on the machine that will run the lane right before the launch; one missing and it is not started |
 | `parent` | no | a slug | [draw this window under that one](#parent-slug--draw-this-window-under-that-one); usually derived from `window:` |
 | `cwd` | yes | an existing directory | where the session starts |
 | `host` | no | `local` · a host from `hosts.conf` | [run the lane on another machine](pc-host.md#lanes-on-the-pc-host): when it is due, this machine hands it to that host's watchdog, which opens the window there. Absent is `MUXTOPUS_LANE_HOST` (unset: here). The executor writes it on a lane it handed over |
@@ -163,6 +164,22 @@ There is deliberately **no timeout**. A dependency that gives up and runs anyway
 
 **There is one definition of "open" and "done", and it is the executor's.** `after: <slug>` is satisfied by `done/STATUS-<slug>.md`, tested *before* the open file — so a lane that ran, was marked done and ran again is finished as far as every held entry is concerned, whatever its open handover says. The watchdog, the dashboard's WHY line and the handovers tab all call the same function (`muxhandovers.lane_state`), and a test greps that order out of `claude-watchdog.sh` so the shell side cannot drift away from it. The handovers tab draws that lane `open ⚠` and says which file is doing the releasing.
 
+## `inputs:` — the files a brief needs
+
+```
+inputs: plans/wave-3.md, lanes-30/fw-voice/README.md
+```
+
+A brief names the files it was written against in prose and assumes the machine it lands on has them. Measured on a wave handed to a second machine: a lane found seven of its inputs only on the machine that wrote the brief, started anyway, and guessed. `inputs:` makes the list something the scheduler can test.
+
+- **Paths are relative to the folder the schedules folder is in** (`~/.code` by default), separated by commas or blanks; a file or a folder.
+- **They are tested right before the launch, on the machine that will run the lane.** For a [`host:`](pc-host.md#lanes-on-the-pc-host) entry that host is asked over ssh before the entry is handed over, and its own watchdog asks again when it opens the window (the copy keeps its `inputs:`).
+- **One missing: the lane is not started.** The entry stays pending with the verdict `blocked: inputs missing: <paths> (1 of 2, under ~/.code)` — `… missing on <host>: …` for another machine — in the `s` view and the log, and after [`MUXTOPUS_NOTIFY_BLOCKED_AFTER`](notifications.md) on the phone, as any blocked entry. It launches on the first pass that finds them all.
+- **The orchestrator is told once** per entry and list of missing files: one line through [`mux-send orchestrator`](orchestration.md#long-runs-typing-into-a-lane-and-pre-flight) (`MUXTOPUS_ORCHESTRATOR`), or into the entry's `parent:` window when no orchestrator is configured. With neither, the dashboard and the log still say it.
+- **Nothing is copied on its own.** `claude-watchdog.sh --sync-inputs <entry>` copies a `host:` entry's inputs to its host when a person or an orchestrator asks, and prints one line per path: `copied`, `not here` (missing on this machine too), `refused` or `failed`. Exit 0 only when every path was copied.
+- **A private path is never an input.** A path with a component named `sec-*` or `.private-sec*`, a security lane's handover or questions file (`STATUS-sec-*`, `QUESTIONS-sec-*`), an absolute path, a `~`, a `..` or a wildcard is refused: `--check` and `mux-lint schedule` fail on it, the entry is `STALLED` (it can never launch until the line is edited) and `--sync-inputs` does not copy it — not by name, not inside a listed folder, and not through a link that resolves to one.
+- If the host does not answer the question, the entry is `held: could not check this entry's inputs on <host>` and asked again next pass; no answer is never read as "all there".
+
 ## `parent: <slug>` — draw this window under that one
 
 tmux has no window hierarchy: windows are a flat indexed list, with no parent to set and nothing to collapse. So the tree is *data* the scheduler keeps (`tree.tsv`: slug, parent, window id, pane id, launched-at) plus a *view* — [the dashboard renders it](dashboard.md#the-window-tree), and `←` there folds a subtree.
@@ -198,6 +215,11 @@ A `{{NAME}}` outside that table is left in the paste as **literal text** and war
 ## The `s` view
 
 ![The schedules view: every entry with its status, and the executor's own why for the one under the cursor](screens/schedules.png)
+
+**What a row is waiting for, and how long one like it takes.** A wave is read as a whole, so two things are on the row itself, dim, after the title — no graph:
+
+- `waiting for: <lane>` on a pending entry whose `after:` names a lane with no handover in `done/` yet; two lanes are named, more are counted (`waiting for: a, b (+2)`). The verdict line under the table stays the authority: an exited window releases an `after:` too, which the row learns a pass later.
+- `usually ~40 min` (`usually ~2h10` from ninety minutes) on an entry that has not finished, when at least three finished entries have the same `template:` and `model:`. It is the **median** of their run times — `launched:` to the mtime of the lane's handover in `done/` — so one lane that sat at a limit overnight does not move it. Under three runs there is no figure, and an entry with neither a template nor a model never gets one. Runs under a minute or over a week are not counted.
 
 | key | |
 |---|---|

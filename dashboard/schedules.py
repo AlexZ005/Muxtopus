@@ -307,3 +307,119 @@ def rewrite_options(text: str, opts: list[dict], on: dict) -> tuple[str, str]:
     else:
         new_body = body
     return "\n".join(out) + "\n---\n" + new_body, ""
+
+
+# ------------------------------------------------- what a row is waiting for
+# TWO THINGS A WAVE'S PLANNER ASKS OF A PENDING ROW, and neither needed a
+# graph: which lane is it waiting for, and how long does a lane like it
+# usually take. Both are read from files that are already there -- the
+# entry's own `after:`, the `launched:` stamp the executor writes, and the
+# handover in done/ whose mtime is when the lane finished -- so nothing new
+# is recorded and nothing can drift from what the executor acts on.
+
+def after_deps(value: str) -> list[str]:
+    """The slugs of an `after:` field, as the executor reads them (comma or
+    blank separated; sched_after_deps in claude-watchdog.sh)."""
+    return [d for d in value.replace(",", " ").split() if d]
+
+
+def waiting_for(row: dict, handovers: Path) -> list[str]:
+    """The lanes of `after:` that are NOT done yet, in the order written.
+
+    Done is the executor's definition and only that: done/STATUS-<slug>.md
+    exists. An exited window also releases an `after:` there, but that is a
+    fact about tmux, which this side does not ask per row -- so a row may
+    read "waiting for" for one pass longer than the executor holds it, never
+    the other way round, and the verdict line under the table stays the
+    authority."""
+    if row.get("status") != "pending":
+        return []
+    return [d for d in after_deps(row.get("after", ""))
+            if not (handovers / "done" / ("STATUS-%s.md" % d)).exists()]
+
+
+# A run shorter than a minute never did its work, and one "longer" than a
+# week was launched, forgotten and marked done by hand: neither says how long
+# a lane takes.
+_RUN_MIN, _RUN_MAX = 1.0, 7 * 24 * 60.0
+USUAL_MIN_RUNS = 3
+# How many lanes a row names before it counts the rest: the title shares the cell.
+WAITING_NAMED = 2
+
+
+def run_minutes(row: dict, handovers: Path) -> float | None:
+    """How long this entry's lane took: `launched:` to its done handover's
+    mtime. None when it has not finished, or the stamps make no sense."""
+    if row.get("status") != "launched" or not row.get("launched"):
+        return None
+    try:
+        # The executor writes minutes; a hand may have added seconds.
+        stamp = " ".join(row["launched"].split()).rsplit(":", 1)[0] \
+            if row["launched"].count(":") > 1 else row["launched"].strip()
+        t0 = time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M"))
+        t1 = (handovers / "done" / ("STATUS-%s.md" % row.get("resolved", ""))).stat().st_mtime
+    except (ValueError, OSError, OverflowError):
+        return None
+    mins = (t1 - t0) / 60.0
+    return mins if _RUN_MIN <= mins <= _RUN_MAX else None
+
+
+def usual_key(row: dict) -> tuple[str, str] | None:
+    """What "a lane like this one" means: the same template and the same
+    model. An entry with neither has nothing in common with the next one but
+    being an entry, and gets no estimate rather than a number about nothing."""
+    key = (row.get("template", ""), row.get("model", ""))
+    return key if any(key) else None
+
+
+def usual_minutes(rows: list[dict], handovers: Path) -> dict[tuple[str, str], tuple[int, int]]:
+    """{(template, model): (median minutes, runs)} over the finished entries,
+    for the keys with at least USUAL_MIN_RUNS of them.
+
+    THE MEDIAN, AND NOT UNDER THREE RUNS. One lane that sat at a limit
+    overnight would double a mean; and "usually" after one or two runs is a
+    guess with a number on it, which is worse than no number."""
+    runs: dict[tuple[str, str], list[float]] = {}
+    for r in rows:
+        key = usual_key(r)
+        if key is None or r.get("bad"):
+            continue
+        m = run_minutes(r, handovers)
+        if m is not None:
+            runs.setdefault(key, []).append(m)
+    out: dict[tuple[str, str], tuple[int, int]] = {}
+    for key, ms in runs.items():
+        if len(ms) < USUAL_MIN_RUNS:
+            continue
+        ms.sort()
+        mid = len(ms) // 2
+        med = ms[mid] if len(ms) % 2 else (ms[mid - 1] + ms[mid]) / 2.0
+        out[key] = (max(1, int(round(med))), len(ms))
+    return out
+
+
+def usual_text(minutes: int) -> str:
+    """`usually ~40 min`, `usually ~2h10`."""
+    if minutes < 90:
+        return "usually ~%d min" % minutes
+    return "usually ~%dh%02d" % divmod(minutes, 60)
+
+
+def row_hint(row: dict, usual: dict, handovers: Path) -> str:
+    """The words a row carries after its title: `waiting for: a, b` for a
+    pending entry held by `after:`, and `usually ~N min` for one that has not
+    finished and has three finished runs like it. "" for most rows."""
+    bits: list[str] = []
+    if row.get("bad"):
+        return ""
+    deps = waiting_for(row, handovers)
+    if deps:
+        more = " (+%d)" % (len(deps) - WAITING_NAMED) if len(deps) > WAITING_NAMED else ""
+        bits.append("waiting for: %s%s" % (", ".join(deps[:WAITING_NAMED]), more))
+    key = usual_key(row)
+    if key in usual and (row.get("status") == "pending"
+                         or (row.get("status") == "launched"
+                             and run_minutes(row, handovers) is None
+                             and not (handovers / "done" / ("STATUS-%s.md" % row.get("resolved", ""))).exists())):
+        bits.append(usual_text(usual[key][0]))
+    return " · ".join(bits)

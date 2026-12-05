@@ -49,7 +49,7 @@ from dashboard.schedules import (asked_value, option_offered,
                                  options_fields, options_line,
                                  options_section, parse_options_line,
                                  read_schedules, rewrite_options,
-                                 sanitise_slug)
+                                 row_hint, sanitise_slug, usual_minutes)
 from dashboard.naming import MAX_SLUG
 
 
@@ -945,6 +945,9 @@ class ScheduleView(View):
         ]
         st_rows: list[list] = []
         why = sched_why()
+        # Once per draw, over the rows already read: what each kind of lane
+        # usually takes (dashboard.schedules.usual_minutes).
+        usual = usual_minutes(rows, HANDOVERS_DIR)
         for i, r in enumerate(rows):
             mark = Text("▸" if i == self.i else " ", style="bold #c9a0dc")
             r["why"] = why.get(r["file"].name, ("", "", 0))
@@ -989,6 +992,12 @@ class ScheduleView(View):
                 ttx = Text("%s — launched %s" % (title, r["launched"]))
             else:
                 ttx = Text(title)
+            # WHAT IT IS WAITING FOR, AND HOW LONG ONE LIKE IT TAKES, on the
+            # row itself: the verdict line below says it for the selected
+            # entry only, and a wave is read as a whole.
+            r["hint"] = row_hint(r, usual, HANDOVERS_DIR)
+            if r["hint"]:
+                ttx = Text.assemble(ttx, ("  " + r["hint"], DIM))
             st_rows.append([mark, stx, Text(r["type"] or "?", style=DIM),
                             Text(when_for), Text(r["created"] or "—", style=DIM),
                             ttx, Text(r["resolved"] or r["file"].name, style=DIM)])

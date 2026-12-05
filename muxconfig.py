@@ -69,7 +69,10 @@ KEYS = {
     "WATCHDOG_CLOSE_FINISHED": "off",
     "WATCHDOG_DONE_NUDGE": "5",
     "WATCHDOG_LOST_RUN_NUDGE": "on",
+    "WATCHDOG_LOST_RUN_RETRIES": "2",
+    "WATCHDOG_LOST_RUN_COOLDOWN": "30",
     "WATCHDOG_WOUND_RESUME": "on",
+    "WATCHDOG_WIP_COMMIT": "on",
     "WATCHDOG_MEM_GUARD": "on",
     "WATCHDOG_MEM_MIN_GB": "4",
     "WATCHDOG_SWAP_MAX_PCT": "80",
@@ -104,6 +107,9 @@ KEYS = {
     # Where a scheduled entry without a `host:` runs: here (unset), a host
     # from hosts.conf, or name:held -- there while the memory guard holds.
     "MUXTOPUS_LANE_HOST": None,
+    # The window `mux-send orchestrator` types into from THIS machine: a
+    # tmux target here, or <host>/<target> for a window on a hosts.conf host.
+    "MUXTOPUS_ORCHESTRATOR": None,
     "CLAUDE_USAGE_MAX_AGE": "20",
     "CLAUDE_USAGE_MODEL": None,
     "CLAUDE_CONTEXT_WINDOW": "1000000",
