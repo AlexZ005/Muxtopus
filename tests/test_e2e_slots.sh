@@ -212,6 +212,26 @@ err="$(E2E_WSL_GATEWAY=not-an-ip E2E_REMOTE="wsl-host:$HPORT" "$ES" -- bash -c "
 check "no gateway: said, a WARN logged, the run goes local" bash -c 'grep -q "no WSL default gateway" <<<"$1" && grep -q WARN "$2"' _ "$err" "$RL"
 unset E2E_RUNS_FILE
 
+echo "== a stale MUXTOPUS_E2E_* in the lane's environment does not beat the config file"
+# A lane launched when the config said one thing keeps that env for days; the
+# file is what the owner changed since, and e2e-slot reads the file fresh.
+printf 'MUXTOPUS_E2E_SLOTS=3\n' > "$MUXTOPUS_CONFIG"
+check "env MUXTOPUS_E2E_SLOTS=1 is ignored, the file's 3 holds" [ "$(MUXTOPUS_E2E_SLOTS=1 "$ES" --exclusive -- bash -c 'echo $E2E_SLOT')" = ABC ]
+check "..and E2E_SLOTS=1 for one run still wins" [ "$(MUXTOPUS_E2E_SLOTS=3 E2E_SLOTS=1 "$ES" --exclusive -- bash -c 'echo $E2E_SLOT')" = A ]
+printf 'MUXTOPUS_E2E_SLOTS=2\n' > "$MUXTOPUS_CONFIG"
+check "the file edited after launch is seen on the next call" [ "$(MUXTOPUS_E2E_SLOTS=3 "$ES" --exclusive -- bash -c 'echo $E2E_SLOT')" = AB ]
+
+echo "== a WSL guest with a GPU host configured refuses a local slot"
+printf 'MUXTOPUS_E2E_SLOTS=2\nMUXTOPUS_E2E_REMOTE=192.0.2.9:9\n' > "$MUXTOPUS_CONFIG"
+: > "$RL"
+E2E_WSL_HOST=1 E2E_RUNS_FILE="$RL" "$ES" --local -- true 2>"$T/err"; rc=$?
+check "refused with 76 and says what to do" bash -c '[ "$1" = 76 ] && grep -q E2E_ALLOW_LOCAL "$2"' _ "$rc" "$T/err"
+check "..a WARN row names it" grep -q 'local slot refused' "$RL"
+E2E_WSL_HOST=1 E2E_ALLOW_LOCAL=1 "$ES" --local -- true; check "E2E_ALLOW_LOCAL=1 lets one run through" [ $? = 0 ]
+E2E_WSL_HOST=0 "$ES" --local -- true; check "not a WSL guest: never refused" [ $? = 0 ]
+printf 'MUXTOPUS_E2E_SLOTS=2\n' > "$MUXTOPUS_CONFIG"
+E2E_WSL_HOST=1 "$ES" --local -- true; check "WSL guest with no GPU host configured: local is fine" [ $? = 0 ]
+
 echo
 if [ "$FAILS" = 0 ]; then echo "$PASSES passed"; else echo "$FAILS FAILED, $PASSES passed"; fi
 [ "$FAILS" = 0 ]
