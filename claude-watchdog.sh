@@ -1183,6 +1183,16 @@ wound_lane_open() {
 #  - never in the middle of a merge, rebase, cherry-pick, revert or bisect:
 #    `git commit` there would CONCLUDE the operation with whatever is staged;
 #  - never when the index is locked (the lane's own git is running);
+#  - never on a release/* branch: what is on it is what ships, and a wip
+#    commit there is one tag away from a release;
+#  - never when an UNTRACKED file that is not ignored looks like a secret
+#    (wip_secret_pattern): `git add -A` stages everything, and a fresh
+#    worktree is routinely handed a .env and a certs/ folder that nobody
+#    meant to commit. The whole commit is refused -- nothing is staged, not
+#    even the harmless files, because a half-added tree is a state the lane
+#    did not make -- and the reason names the PATTERN and how many files,
+#    never a file's content. An ignored .env is git's to skip and is no
+#    obstacle; a tracked one is the repository's own decision;
 #  - never a push, an amend or a branch switch;
 #  - nothing changed: nothing committed, nothing logged above a debug line.
 # Hooks run -- a repository that scans commits for secrets keeps that scan --
@@ -1198,8 +1208,26 @@ wip_default_branch() {   # the branch names a wip commit never lands on, one per
   git -C "$1" config --get init.defaultBranch 2>/dev/null
   printf 'main\nmaster\n'
 }
+# The pattern an untracked path trips, or nothing. Case is ignored; *token*
+# is asked of the whole path (a tokens/ folder), the rest of the file's name,
+# certs of any folder on the way to it. Wide on purpose: a refusal costs one
+# log line and the lane's own commit, a wrong yes publishes a key.
+wip_secret_pattern() {
+  local p="${1,,}" b
+  b="${p##*/}"
+  case "$b" in
+    .env*) printf '.env*'; return 0 ;;
+    *.key) printf '*.key'; return 0 ;;
+    *.pem) printf '*.pem'; return 0 ;;
+    *npmrc*) printf '*npmrc*'; return 0 ;;
+    id_*) printf 'id_*'; return 0 ;;
+  esac
+  case "/$p" in */certs/*) printf 'certs/'; return 0 ;; esac
+  case "$p" in *token*) printf '*token*'; return 0 ;; esac
+  return 1
+}
 wip_commit() {   # wip_commit SLUG CWD -- 0 when it committed
-  local slug="$1" cwd="$2" top gd br m out defs id=()
+  local slug="$1" cwd="$2" top gd br m out defs id=() row pat pats="" nsec=0
   WIP_WHY=""
   [ "$WIP_COMMIT" = on ] || { WIP_WHY="WATCHDOG_WIP_COMMIT=$WIP_COMMIT"; return 1; }
   [ "$DRY" != 1 ] || { WIP_WHY="a dry run"; return 1; }
@@ -1216,11 +1244,28 @@ wip_commit() {   # wip_commit SLUG CWD -- 0 when it committed
   # check's own test, which committed on main.
   defs="$(wip_default_branch "$top")"
   if grep -qxF -- "$br" <<<"$defs"; then WIP_WHY="$top is on $br, a default branch"; return 1; fi
+  case "$br" in release/*) WIP_WHY="$top is on $br, a release branch"; return 1 ;; esac
   for m in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply; do
     [ -e "$gd/$m" ] && { WIP_WHY="$top is in the middle of a ${m%_HEAD} (${m})"; return 1; }
   done
   [ -e "$gd/index.lock" ] && { WIP_WHY="$top's index is locked (git is running there)"; return 1; }
   [ -n "$(git -C "$top" status --porcelain 2>/dev/null | head -1)" ] || { WIP_WHY="nothing changed in $top"; return 1; }
+  # THE UNTRACKED, NOT-IGNORED FILES, every one of them (-uall: a new folder
+  # is otherwise one row, "certs/", and a key inside newdir/ would not be
+  # seen at all), NUL-separated so a name with a blank or a quote is read as
+  # it is. Only the "??" rows: a modified tracked file is already the
+  # repository's. A status that fails is "cannot tell", which is a no.
+  while IFS= read -r -d '' row; do
+    case "$row" in '?? '*) ;; *) continue ;; esac
+    if pat="$(wip_secret_pattern "${row#'?? '}")"; then
+      nsec=$(( nsec + 1 ))
+      case " $pats " in *" $pat "*) ;; *) pats="${pats:+$pats }$pat" ;; esac
+    fi
+  done < <(git -C "$top" status --porcelain --untracked-files=all -z 2>/dev/null || printf '?? .env.status-failed\0')
+  if [ "$nsec" -gt 0 ]; then
+    WIP_WHY="$nsec untracked file(s) in $top that are not ignored look secret (pattern: $pats); nothing was staged -- ignore them or commit by hand"
+    return 1
+  fi
   [ -n "$(git -C "$top" config user.email 2>/dev/null)" ] || id=(-c user.name="muxtopus watchdog" -c user.email="muxtopus-watchdog@localhost")
   if ! out="$(timeout 60 git -C "$top" add -A 2>&1)"; then WIP_WHY="git add failed in $top: ${out:0:200}"; return 1; fi
   if ! out="$(timeout 120 git -C "$top" "${id[@]}" commit -q -m "wip: $slug checkpoint" 2>&1)"; then

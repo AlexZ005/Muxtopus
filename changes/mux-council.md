@@ -7,7 +7,8 @@
 ## watchdog: work in progress is committed before a lane is told to checkpoint
 
 - When the budget's hard line tells a lane to checkpoint, the watchdog first commits what is in the lane's worktree as `wip: <slug> checkpoint`, on the lane's own branch; a lane that stopped at its context cap gets the same commit once. A lane that runs out before it can answer has lost nothing.
-- It never pushes, and it never commits on a default branch, a detached HEAD or in the middle of a merge or rebase; a clean tree is left alone. The log says what it did or why not.
+- It never pushes, and it never commits on a default branch, a `release/*` branch, a detached HEAD or in the middle of a merge or rebase; a clean tree is left alone.
+- It refuses, and stages nothing, when an untracked file that is not ignored looks like a secret (`.env*`, `certs/`, `*.key`, `*.pem`, `*token*`, `*npmrc*`, `id_*`); the log names the pattern, never the content. An ignored `.env` does not stop it. The log says what it did or why not.
 - `WATCHDOG_WIP_COMMIT=off` turns it off.
 
 ## schedules: a brief declares the files it needs, and the orchestrator has an address

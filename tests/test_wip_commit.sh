@@ -3,8 +3,10 @@
 # checkpoint at the hard budget band, what is in its worktree is committed as
 # "wip: <slug> checkpoint" on its own branch -- and nowhere a commit could
 # hurt: not on a default branch, not on a detached HEAD, not in the middle of
-# a merge, not with a clean tree, not for a window that is no lane, never
-# pushed, and not at all with the switch off.
+# a merge, not on a release/* branch, not with a clean tree, not for a window
+# that is no lane, not when an untracked file that is not ignored looks like
+# a secret (nothing is staged then), never pushed, and not at all with the
+# switch off.
 #
 #   bash tests/test_wip_commit.sh
 #
@@ -50,7 +52,7 @@ told() { grep -q '^Budget checkpoint' "$ST/directives/$(sid_of "$1")" 2>/dev/nul
 
 tmux new-session -d -s claude -n home -x 220 -y 40 "sleep 900"
 "$W" --on >/dev/null; "$W" --monitor-on >/dev/null
-setkey WATCHDOG_BUDGET_LANES 12
+setkey WATCHDOG_BUDGET_LANES 30
 printf '● Working… (esc to interrupt)\n❯ \n' > "$HOME/fake-screen"
 
 echo "== WATCHDOG_WIP_COMMIT=off: the request, and no commit"
@@ -75,9 +77,15 @@ G "$d_mrg" checkout -q lane/wmrg; G "$d_mrg" merge -q other >/dev/null 2>&1; ent
 d_cln="$(repo wcln lane/wcln)";   entry wcln "$d_cln"
 d_noh="$(repo wnoh lane/wnoh)";   dirty "$d_noh"; entry wnoh "$d_noh" no
 d_plain="$SB/plain"; mkdir -p "$d_plain"; echo x > "$d_plain/x"; entry wplain "$d_plain"
-for s in ok sub main det mrg cln noh; do eval "h_$s=\$(head_of \"\$d_$s\")"; done
+# A secret-looking file nobody ignored: the fresh-worktree case (.env and
+# certs/ copied in). And the same file IGNORED, which is no obstacle.
+d_sec="$(repo wsec lane/wsec)";   dirty "$d_sec"; echo 'KEY=hunter2' > "$d_sec/.env.local"; mkdir -p "$d_sec/deep/certs"; echo k > "$d_sec/deep/certs/dev.crt"; entry wsec "$d_sec"
+d_ign="$(repo wign lane/wign)";   echo '.env*' > "$d_ign/.gitignore"; G "$d_ign" add -A; G "$d_ign" commit -q -m ignore
+dirty "$d_ign"; echo 'KEY=hunter2' > "$d_ign/.env"; entry wign "$d_ign"
+d_rel="$(repo wrel release/v9)";  dirty "$d_rel"; entry wrel "$d_rel"
+for s in ok sub main det mrg cln noh sec ign rel; do eval "h_$s=\$(head_of \"\$d_$s\")"; done
 pass
-check "all of them launched" [ "$(grep -l '^status: launched' "$SC"/w*.md | wc -l)" = 9 ]
+check "all of them launched" [ "$(grep -l '^status: launched' "$SC"/w*.md | wc -l)" = 12 ]
 sleep 1; usage 77 0; pass
 check "the lane is told to checkpoint" told wlane
 check "its work is committed: wip: <slug> checkpoint" [ "$(subj "$d_ok")" = "wip: wlane checkpoint" ]
@@ -96,8 +104,27 @@ check "a merge in progress is not concluded" [ "$(head_of "$d_mrg")" = "$h_mrg" 
 check "nothing changed: no commit, and no log line about it" bash -c "[ \"\$(git -C '$d_cln' rev-parse HEAD)\" = '$h_cln' ] && ! grep -q 'wip commit for wcln' '$ST/log'"
 check "a window with no open handover is not a lane: left alone" [ "$(head_of "$d_noh")" = "$h_noh" ] && [ -n "$(git -C "$d_noh" status --porcelain)" ]
 check "a folder that is no git worktree: said, nothing else" grep -q "no wip commit for wplain .*is not in a git worktree" "$ST/log"
+check "an untracked .env that is not ignored: the whole commit is refused" [ "$(head_of "$d_sec")" = "$h_sec" ]
+check "..NOTHING staged, not even the harmless files (no partial add)" bash -c "git -C '$d_sec' diff --cached --quiet && git -C '$d_sec' status --porcelain | grep -q '^?? b.txt'"
+check "..the log names the patterns and the count" grep -q "no wip commit for wsec (budget checkpoint): 2 untracked file(s) in $d_sec that are not ignored look secret (pattern: .env\* certs/); nothing was staged" "$ST/log"
+check "..and never the content" bash -c "! grep -q hunter2 '$ST/log'"
+check "..the lane is still told to checkpoint" told wsec
+check "an IGNORED .env is no obstacle: the commit is made" [ "$(subj "$d_ign")" = "wip: wign checkpoint" ]
+check "..without the .env, which is still on disk" bash -c "! git -C '$d_ign' show --stat --format= HEAD | grep -q '\.env' && [ -f '$d_ign/.env' ]"
+check "a release/* branch is never committed on" [ "$(head_of "$d_rel")" = "$h_rel" ] && grep -q "no wip commit for wrel .*is on release/v9, a release branch" "$ST/log"
 n="$(git -C "$d_ok" rev-list --count HEAD)"; dirty "$d_ok"; pass
 check "once per request: a later pass in the same window commits nothing more" [ "$(git -C "$d_ok" rev-list --count HEAD)" = "$n" ]
+
+echo "== what looks secret (wip_secret_pattern)"
+pat() { ( eval "$(sed -n '/^wip_secret_pattern() {/,/^}/p' "$W")"; wip_secret_pattern "$1" ); }
+ok=1
+for p in ".env:.env*" "app/.env.production:.env*" "certs/ca.crt:certs/" "a/certs/x/y:certs/" "srv/tls.key:*.key" "chain.PEM:*.pem" \
+         "gh-token.txt:*token*" "tokens/a.json:*token*" ".npmrc:*npmrc*" "pkg/npmrc.bak:*npmrc*" "home/id_ed25519:id_*"; do
+  [ "$(pat "${p%%:*}")" = "${p#*:}" ] || { ok=0; echo "    ${p%%:*} -> '$(pat "${p%%:*}")', wanted ${p#*:}"; }
+done
+check "each named pattern is caught, in any folder and any case" [ "$ok" = 1 ]
+ok=1; for p in a.txt src/main.rs docs/environment.md keys.md certsx/a concerts/b identity.md; do pat "$p" >/dev/null && { ok=0; echo "    $p was refused"; }; done
+check "an ordinary file is not" [ "$ok" = 1 ]
 
 echo "== the config key"
 check "WATCHDOG_WIP_COMMIT is a config key, on by default" grep -q '^WATCHDOG_WIP_COMMIT=on' "$REPO/profile.sh"
