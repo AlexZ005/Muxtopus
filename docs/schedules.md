@@ -56,6 +56,7 @@ The new window opens right after its `window:` target, named for its slug, and t
 | `watchdog` | no | `off` | [never restart this session after a limit](#watchdog-off-and-monitor-off) |
 | `monitor` | no | `off` | never wind this session down |
 | `rc` | no | `on` · `off` | [send `/rc` once the window is ready](#rc-on-and-rc-off); absent is the Settings default, `DASHBOARD_NEW_RC` |
+| `relaunch` | no | `off` | never [relaunch this lane at its context cap](watchdog.md#relaunch); absent: it is, when its handover asks (`WATCHDOG_RELAUNCH`) |
 | `options` | no | `key, key=value, …` | [what the options table ticked](#the-options-table); the executor parses nothing from it |
 | `kind` | no | `wave` · `sweep` | written by the form, read by the form, ignored by the executor. `c ▸ orchestrate` writes it on a [wave or a sweep](orchestration.md), which is still `type: work`, and `o` reads it to offer the orchestrate options again. Any other value is ignored and the entry reopens as its `type:` |
 | `status` | written by the executor | `pending` · `launched` · `error` · empty | empty counts as pending. `error` is a launch that failed, with the reason in the log and on the phone |

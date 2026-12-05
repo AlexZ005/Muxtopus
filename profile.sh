@@ -140,6 +140,7 @@ WATCHDOG_NUDGE_STALLED=off
 WATCHDOG_CLOSE_FINISHED=off
 WATCHDOG_ASK_MIN=15
 WATCHDOG_ASK_PHONE_MIN=60
+WATCHDOG_RELAUNCH=5
 WATCHDOG_DONE_NUDGE=5
 WATCHDOG_LOST_RUN_NUDGE=on
 WATCHDOG_LOST_RUN_RETRIES=2
@@ -470,6 +471,9 @@ mux_key_help() {
                             echo "window reads 'asking' and the orchestrator (or the parent window) is told,"
                             echo "once per question. 0: never." ;;
     WATCHDOG_ASK_PHONE_MIN) echo "Minutes before the phone is told about the same question, once. 0: never." ;;
+    WATCHDOG_RELAUNCH)      echo "off, or minutes: a lane idle at its context cap whose handover has a"
+                            echo "'resume here (rN)' line gets a -rN schedule entry and its old window is"
+                            echo "closed. At most 8 times; an entry with 'relaunch: off' is left alone." ;;
     WATCHDOG_DONE_NUDGE)    echo "off, or minutes: a run wrapped in mux-done that ended this long ago, in a"
                             echo "window idle since before it ended (its notification lost), is typed its"
                             echo "summary line, once. Same gates as the stall nudge."  ;;

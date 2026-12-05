@@ -84,6 +84,10 @@ REPORT_KEYS: dict[str, dict] = {
     "WATCHDOG_ASK_PHONE_MIN": {
         "label": "..and tell the phone after (minutes)", "kind": "text", "check": _minutes,
         "default": "60", "hint": "the same question, once; 0 off"},
+    "WATCHDOG_RELAUNCH": {
+        "label": "Relaunch a lane at its cap after (minutes)", "kind": "text",
+        "check": _off_or_minutes, "default": "5",
+        "hint": "handover says 'resume here (rN)'; off never; 8 at most"},
     "WATCHDOG_DONE_NUDGE": {
         "label": "Re-nudge a finished run after (minutes)", "kind": "text",
         "check": _off_or_minutes, "default": "5",

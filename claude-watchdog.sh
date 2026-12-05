@@ -331,6 +331,11 @@ ASK_MIN="${WATCHDOG_ASK_MIN:-15}"
 case "$ASK_MIN" in ''|*[!0-9]*) ASK_MIN=15 ;; esac
 ASK_PHONE_MIN="${WATCHDOG_ASK_PHONE_MIN:-60}"
 case "$ASK_PHONE_MIN" in ''|*[!0-9]*) ASK_PHONE_MIN=60 ;; esac
+# A lane that stopped at its context cap is relaunched fresh once it has sat
+# idle this many minutes (off: never), at most RELAUNCH_MAX times.
+RELAUNCH="${WATCHDOG_RELAUNCH:-5}"
+case "$RELAUNCH" in off) ;; ''|*[!0-9]*) RELAUNCH=5 ;; esac
+RELAUNCH_MAX=8
 # THE LEDGER of what has been reported:  key <TAB> first-seen <TAB> last-sent
 # A key is kind:window:pane. Rewritten every pass with only the keys still
 # true, so a problem that ends is forgotten and comes back as new.
@@ -6562,6 +6567,122 @@ ask_pass() {
   return 0
 }
 
+# ------------------------------------------- relaunch after a checkpoint
+# A LANE AT ITS CONTEXT CAP writes `resume here (rN)` into its handover and
+# stops: the window is spent and a fresh one is to be opened from the file.
+# MEASURED 2026-12-05: nobody did until an orchestrator wrote the -rN
+# schedule entry by hand. relaunch_judge decides (in the session loop);
+# relaunch_pass writes the entry and closes the old window.
+RELAUNCHED="$STATE_DIR/relaunched.tsv"   # lane, run, when
+RELAUNCH_ROWS=""
+
+# The newest run a handover asks for: the highest N of `resume here (rN`.
+# Sets RL_N and RL_LINE. A plain `resume here:` line (every lane keeps one as
+# its hourly note) is not a request.
+relaunch_asked() {
+  local f="$HANDOVERS/STATUS-$1.md" line n
+  RL_N=0; RL_LINE=""
+  [ -f "$f" ] || return 1
+  while IFS= read -r line; do
+    [[ "$line" =~ [Rr][Ee][Ss][Uu][Mm][Ee]\ [Hh][Ee][Rr][Ee]\ *\([Rr]([0-9]{1,3}) ]] || continue
+    n=$(( 10#${BASH_REMATCH[1]} ))
+    [ "$n" -gt "$RL_N" ] && { RL_N="$n"; RL_LINE="${line:0:300}"; }
+  done < <(grep -i 'resume here' "$f" 2>/dev/null)
+  [ "$RL_N" -gt 0 ]
+}
+
+# relaunch_judge LANE STATE IDLE CTX TAGS TEXT -> 0 with RL_VERDICT=go|max.
+# EVERY CONDITION HERE GUARDS A WINDOW BEING CLOSED, so a doubt is a no:
+#   a spent window: idle for RELAUNCH minutes, nothing running, nothing asked,
+#     and either the CHECKPOINT marker or a context over WATCHDOG_FRESH_CTX;
+#   a request this run did not already answer: N above the run its own entry
+#     is (`...-rK.md`; any other name is run 1);
+#   nobody else on it: no pending entry for the lane, no -rN entry already;
+#   an entry to copy, without `relaunch: off`.
+relaunch_judge() {
+  local lane="$1" st="$2" idle="$3" ctx="$4" tags="$5" text="$6" src cur=1 f count
+  RL_VERDICT=""; RL_SRC=""; RL_OUT=""
+  [ "$RELAUNCH" != off ] && [ -d "$SCHEDULES" ] || return 1
+  case "$st" in idle|handed-off|stalled|stranded|orchestrating) ;; *) return 1 ;; esac
+  [ "$idle" -ge $(( RELAUNCH * 60 )) ] 2>/dev/null || return 1
+  [[ ",$tags," == *",asking,"* ]] && return 1
+  [ -f "$HANDOVERS/STATUS-$lane.md" ] || return 1
+  relaunch_asked "$lane" || return 1
+  at_cap_checkpoint "$lane" || [ "$ctx" -ge "${WATCHDOG_FRESH_CTX:-150000}" ] 2>/dev/null || return 1
+  src="$(tree_field "$lane" 6)"
+  case "$src" in *.md) ;; *) return 1 ;; esac
+  [ -f "$SCHEDULES/$src" ] || return 1
+  [[ "$src" =~ -r([0-9]+)\.md$ ]] && cur=$(( 10#${BASH_REMATCH[1]} ))
+  [ "$RL_N" -gt "$cur" ] || return 1
+  [ "$(sched_field "$SCHEDULES/$src" relaunch)" != off ] || return 1
+  for f in "$SCHEDULES"/*.md; do
+    [ -f "$f" ] || continue
+    [ "$(sched_field "$f" status)" = pending ] && [ "$(sched_slug "$f")" = "$lane" ] && return 1
+  done
+  RL_OUT="${src%.md}"
+  [[ "$RL_OUT" =~ ^(.*)-r[0-9]+$ ]] && RL_OUT="${BASH_REMATCH[1]}"
+  RL_OUT="$RL_OUT-r$RL_N.md"
+  [ ! -e "$SCHEDULES/$RL_OUT" ] || return 1
+  grep -q "esc to interrupt" <<<"$text" && return 1
+  pane_footer_busy "$text" && return 1
+  prompt_scan "$text" && return 1
+  RL_SRC="$src"
+  count="$(awk -F'\t' -v l="$lane" -v since=$(( $(date +%s) - 1209600 )) '$1==l && $3>since' "$RELAUNCHED" 2>/dev/null | grep -c '')"
+  if [ "$count" -ge "$RELAUNCH_MAX" ]; then RL_VERDICT=max; else RL_VERDICT=go; fi
+  return 0
+}
+
+# The -rN entry: the source's header as a new pending entry (no after:, it has
+# run), the body prefixed with where to continue.
+relaunch_write() {
+  local lane="$1" src="$SCHEDULES/$2" out="$SCHEDULES/$3" n="$4" line="$5"
+  {
+    awk '/^---$/ { exit }
+         /^(at|status|after|launched|created|title|slug|replaces|resume):/ { next }
+         NF { print }' "$src"
+    printf 'at: %s\n' "$(date '+%Y-%m-%d %H:%M')"
+    printf 'title: %s-r%s\n' "$lane" "$n"
+    printf 'slug: %s\n' "$lane"
+    printf 'status: pending\n'
+    printf 'created: %s\n' "$(date '+%Y-%m-%d %H:%M')"
+    printf 'launched:\n'
+    printf -- '---\n'
+    printf '[muxtopus relaunch] You are lane %s, run r%s: the previous window stopped at its context cap and was closed. Read your handover {{HANDOVER}} FIRST and continue from its newest "resume here (r%s)" lines, which begin:\n' "$lane" "$n" "$n"
+    printf '  %s\n' "$line"
+    printf 'Check git status and git log before changing anything. The original brief follows.\n'
+    printf '[end of relaunch note]\n\n'
+    sched_body "$src" | awk '/^\[muxtopus relaunch\]/ { skip = 1 }
+                             skip { if ($0 == "[end of relaunch note]") { skip = 0; gap = 1 } next }
+                             gap && $0 == "" { gap = 0; next }
+                             { gap = 0; print }'
+  } > "$out.tmp" && mv -f "$out.tmp" "$out"
+}
+
+relaunch_pass() {
+  local enabled="$1" lane pane n src out cwd name line wid
+  [ -n "$RELAUNCH_ROWS" ] || return 0
+  while IFS=$'\t' read -r lane pane n src out cwd name line; do
+    [ -n "$lane" ] || continue
+    if [ "$DRY" = 1 ]; then echo "WOULD-RELAUNCH $lane as $out and close $name (pane $pane)"; continue; fi
+    [ "$enabled" = 1 ] || continue
+    # By list, never display-message: that answers for the CURRENT window
+    # when the pane is gone, and this one is about to be killed.
+    wid="$(mux_tmux list-panes -a -F '#{pane_id} #{window_id}' 2>/dev/null | awk -v p="$pane" '$1==p {print $2}')"
+    [ -n "$wid" ] || continue
+    # What the old window left uncommitted is committed before it goes.
+    wip_commit_logged "$lane" "$cwd" "at its context cap, before its relaunch"
+    relaunch_write "$lane" "$src" "$out" "$n" "$line" || { log "relaunch $lane: could not write $out -- the window stays"; continue; }
+    printf '%s\t%s\t%s\n' "$lane" "$n" "$(date +%s)" >> "$RELAUNCHED"
+    if mux_tmux kill-window -t "$wid" 2>/dev/null; then
+      awk -F'\t' -v p="$pane" '$3 != p' "$STATUS" > "$STATUS.rl" && mv -f "$STATUS.rl" "$STATUS"
+      log "relaunch $lane: wrote $out (from $src) and closed $name ($wid, pane $pane) -- its handover asks for r$n"
+    else
+      log "relaunch $lane: wrote $out (from $src); could NOT close $name ($wid)"
+    fi
+  done <<<"$RELAUNCH_ROWS"
+  return 0
+}
+
 # --health: THE SAME VERDICTS, ONCE, for a person or an orchestrator. Reads
 # what the last pass published (and walks the process tree for the slots),
 # sends nothing and writes nothing. Exit 0 when all is well, 1 when not.
@@ -7048,7 +7169,7 @@ pass() {
   SNAP_SID=(); SNAP_PID=(); SNAP_CWD=()
   BUDGET_Q=()
   TAG_WAIT=()
-  ASK_ROWS=""; MENU_PANE=()
+  ASK_ROWS=""; MENU_PANE=(); RELAUNCH_ROWS=""
   proc_scan
   tag_prio_map
   notify_begin
@@ -7411,7 +7532,7 @@ pass() {
         state=stalled
       fi
     fi
-    if [ "$state" = stalled ] && [ "$prev" != stalled ]; then
+    if [ "$state" = stalled ] && [ "$prev" != stalled ] && [ "$prev" != asking ]; then
       log "stalled: $name idle $(dur_hm "$idle") at its prompt with an open handover ($HANDOVERS/STATUS-$lane.md) and nothing running"
     fi
 
@@ -7455,6 +7576,19 @@ pass() {
       case "${TAG_PRIO[$lane]-p1}" in p1) ;; *) tags+="${tags:+,}${TAG_PRIO[$lane]}" ;; esac
     fi
     [[ "$text" == *"Compacting conversation"* ]] && tags+="${tags:+,}compacting"
+    # Spent at its context cap and asking for a fresh run (relaunch_judge).
+    if [ -n "$lane" ] && [ "$lane" != - ] && [ -n "$paneid" ] && [ "$optout" != 1 ] \
+       && relaunch_judge "$lane" "$state" "$idle" "$ctx" "$tags" "$text"; then
+      if [ "$RL_VERDICT" = go ]; then
+        RELAUNCH_ROWS+="$lane"$'\t'"$paneid"$'\t'"$RL_N"$'\t'"$RL_SRC"$'\t'"$RL_OUT"$'\t'"${cwd:--}"$'\t'"$name"$'\t'"${RL_LINE//$'\t'/ }"$'\n'
+      else
+        # No more relaunches: it is a question for a person now (ask_pass).
+        state=asking; MENU_PANE[$paneid]=1
+        since="$(ask_since "$paneid" relaunch-max)"; since="${since:-$now}"
+        ASK_ROWS+="$paneid"$'\t'"$sid"$'\t'relaunch-max$'\t'"$since"$'\t'"$name"$'\t'"relaunched $RELAUNCH_MAX times and stopped at its context cap again: relaunch it by hand or re-plan"$'\n'
+        [ "$prev_state" = asking ] || log "asking: $name has been relaunched $RELAUNCH_MAX times and asks for r$RL_N"
+      fi
+    fi
     # A run of its own stopped before it finished, not yet requeued (lost_pass).
     [ -n "$lane" ] && [ "$lane" != - ] && compgen -G "$DONE_DIR/$lane/*.lost" >/dev/null && tags+="${tags:+,}lost"
 
@@ -7482,6 +7616,8 @@ pass() {
 
   tag_servers "$tmp"
   mv "$tmp" "$STATUS"
+  # Before the schedules, so the entry it writes launches in this pass.
+  relaunch_pass "$enabled"
   # The other hosts' lanes, before anything below judges or reports them.
   hosts_pass
   units_pass
