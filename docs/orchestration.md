@@ -133,6 +133,12 @@ A lane that stalls, finishes, waits at a prompt, stays stuck after its limit res
 
 `claude-watchdog.sh --health` prints the same verdicts on demand. With no orchestrator to hear them — a lane whose parent is gone, or a root window — the phone is told instead.
 
+## When a lane stops moving: `mux-stuck`
+
+`mux-stuck` prints one table of what is not moving, with the reason: pending entries that are `blocked`, `held` or `stalled-entry` (the scheduler's own sentence, from `sched-why.tsv`), and windows that are `asking` or at a `question`, at a `checkpoint` nobody relaunched, `stalled`, `stranded`, on an `error` or `limited` — lane hosts included. Exit 0 when nothing is stuck, 1 when something is, 2 when the watchdog has published nothing; a watchdog that has stopped scanning is said on stderr. `--tsv` for a script, `--profile` for another account.
+
+Two stalls are acted on without anybody reading it: a [question menu](watchdog.md#asking) left unanswered is told to you, and a lane that stopped at its context cap asking for its next run is [relaunched](watchdog.md#relaunch).
+
 ## What an orchestrator never does
 
 - **Release.** It never runs `release.sh`, never tags, never publishes, never merges a release PR (a `release/*` branch, or one that bumps `VERSION`) and never edits `VERSION`. Those are the owner's, every time; `preview-gate` exists to stop *before* them.
