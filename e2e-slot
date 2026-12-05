@@ -178,10 +178,22 @@ stop_watch() {
   done
 }
 # The configured knobs, through profile.sh like every other knob, in one
-# subshell -- read only when the environment does not say, and a broken or
-# missing profile.sh is the old two local slots, never an error.
+# subshell, and a broken or missing profile.sh is the old two local slots,
+# never an error.
+#
+# READ FRESH, NOT FROM THE LANE'S ENVIRONMENT. profile.sh lets the environment
+# beat the config file, which is right for a process that was started with an
+# override, but a lane's shell keeps the MUXTOPUS_E2E_* it was launched with
+# for days. On 4 Dec a lane ran eight batteries on software slots after the
+# owner had switched the config to the GPU PC, because its inherited
+# MUXTOPUS_E2E_PC / _REMOTE still named the old setup (e2e-runs.tsv shows the
+# eight rows). So the subshell drops every MUXTOPUS_E2E_* it inherited, and
+# the snapshot profile.sh took of them, and reads the file as it is NOW. The
+# one-run overrides are the E2E_* names (no MUXTOPUS_ prefix), applied below,
+# and they still win.
 # shellcheck disable=SC1091
 { IFS= read -r CFG_SLOTS; IFS= read -r CFG_REMOTE; IFS= read -r CFG_PREFER; IFS= read -r CFG_PC; IFS= read -r CFG_GPU; IFS= read -r CFG_GPU_ALL; IFS= read -r CFG_LOAD; } < <(
+  for _v in $(compgen -v MUXTOPUS_E2E_) $(compgen -v _MUX_ENV_); do unset "$_v"; done
   . "$HERE/profile.sh" >/dev/null 2>&1
   printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "${MUXTOPUS_E2E_SLOTS:-}" "${MUXTOPUS_E2E_REMOTE:-}" "${MUXTOPUS_E2E_PREFER:-}" "${MUXTOPUS_E2E_PC:-}" \
     "${MUXTOPUS_E2E_REMOTE_GPU:-}" "${MUXTOPUS_E2E_GPU_ALL:-}" "${MUXTOPUS_E2E_LOAD_MAX:-}" )
@@ -426,6 +438,28 @@ run_logged() {
   local kind=local where="$MACHINE" gpu=- t0 s0 rc skipped="" k
   if [ -n "${E2E_SLOT_PC:-}" ]; then kind=pc; where="$E2E_SLOT_PC"
   elif [ -n "${E2E_SLOT_REMOTE:-}" ]; then kind=remote; where="$E2E_SLOT_REMOTE"; fi
+  # A WSL GUEST WITH A GPU HOST CONFIGURED DOES NOT RUN BROWSERS ON ITS OWN
+  # SOFTWARE GL. On 4 Dec 91 runs of one lane took local slot A on the PC and
+  # were then killed by that lane's own wrapper (rc 97) -- the log read "local"
+  # for runs that never started a browser, and nothing in e2e-slot itself said
+  # no. Refusing here, after the slot is held, is the same moment the wrapper
+  # chose, but with a message that says what to do and a WARN row that names
+  # the reason. E2E_ALLOW_LOCAL=1 allows one run (a timing run, or the host
+  # being down on purpose); E2E_WSL_HOST=0|1 overrides the detection (tests).
+  # --exclusive IS NEVER REFUSED: the PC's required pc-battery check runs under
+  # `e2e-slot --exclusive --wait 7200 --` (its systemd unit) for a frame-rate
+  # measure that has to be local, so refusing it would turn every core PR red.
+  # It gets a WARN row only, so it stays visible in the log.
+  if [ "$kind" = local ] && [ -n "$RSPEC$PSPEC" ] && [ "${E2E_ALLOW_LOCAL:-}" != 1 ] \
+     && { [ "${E2E_WSL_HOST:-}" = 1 ] || { [ -z "${E2E_WSL_HOST:-}" ] && grep -qi microsoft /proc/version 2>/dev/null; }; }; then
+    if [ "$EXCL" = 1 ]; then
+      warn_log "exclusive run on the local WSL slots (software GL) with a GPU host configured (${RSPEC:-$PSPEC}): allowed, logged"
+    else
+    warn_log "local slot refused: this is a WSL guest with a GPU host configured (${RSPEC:-$PSPEC}); set E2E_ALLOW_LOCAL=1 to run on software GL anyway"
+    echo "e2e-slot: REFUSED: slot ${E2E_SLOT:-?} is a local WSL slot (software GL) and a GPU host is configured. Wait for a remote/pc slot (--wait), or E2E_ALLOW_LOCAL=1 for this one run." >&2
+    return 76
+    fi
+  fi
   if [ "$kind" != local ]; then gpu="${REMOTE_GPU:-keep}+$([ -n "$GPU_ALL" ] && echo all || echo std)"; fi
   for k in "${!DOWN_UNTIL[@]}"; do
     [ "${DOWN_UNTIL[$k]}" -gt "$SECONDS" ] && skipped+="${skipped:+, }${k#pc:}"
