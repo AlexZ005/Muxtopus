@@ -632,6 +632,7 @@ case "${1:---once}" in
              echo "recorded a manual weekly reset as spent ($MUX_LABEL); it counts until the week resets"
              exit 0 ;;
   --restore) MODE=restore; RESTORE_FILE="${2:-}" ;;
+  --sync-inputs) MODE=sync-inputs; SYNC_ARG="${2:-}" ;;
   --check)   MODE=check; CHECK_ARG="${2:-}"; CHECK_BODY=""
              case "${2:-}" in --body) CHECK_ARG=""; CHECK_BODY=1 ;; esac
              case "${3:-}" in --body) CHECK_BODY=1 ;; esac ;;
@@ -1162,12 +1163,85 @@ wound_lane_open() {
   [ ! -f "$HANDOVERS/done/STATUS-$lane.md" ]
 }
 
+# THE WORK-IN-PROGRESS COMMIT (WATCHDOG_WIP_COMMIT, default on). A lane told
+# to checkpoint is told to "commit it" -- and whether it does depends on how
+# much of the window is left to do it with. MEASURED on a wave of local-model
+# lanes: the ones that hit the limit mid-edit left a dirty worktree and a
+# handover that described files nobody could `git log`. So the watchdog
+# commits what is there BEFORE it asks: the request then lands on a tree that
+# is already safe, and a lane that never gets to answer has lost nothing.
+#
+# It commits and does nothing else, and only where a commit cannot hurt:
+#  - in the worktree the window's folder is in, on the branch checked out
+#    there -- never a detached HEAD (the commit would belong to no branch),
+#    never the default branch (origin's HEAD, init.defaultBranch, main,
+#    master: `main` only fast-forwards, and a wip commit on it is a push
+#    waiting to go wrong), and only for a window that IS a lane (it has an
+#    open handover) -- an orchestrator's or a person's window is not ours;
+#  - never in the middle of a merge, rebase, cherry-pick, revert or bisect:
+#    `git commit` there would CONCLUDE the operation with whatever is staged;
+#  - never when the index is locked (the lane's own git is running);
+#  - never a push, an amend or a branch switch;
+#  - nothing changed: nothing committed, nothing logged above a debug line.
+# Hooks run -- a repository that scans commits for secrets keeps that scan --
+# under a time limit, because a hook that runs a test suite must not hold the
+# whole pass. A box with no git identity (a fresh machine, and every machine
+# that commits per-repo with -c) would fail the commit, so one is supplied for
+# this commit alone, saying who made it. WIP_WHY says what happened.
+WIP_COMMIT="${WATCHDOG_WIP_COMMIT:-on}"
+WIP_WHY=""
+wip_default_branch() {   # the branch names a wip commit never lands on, one per line
+  local r
+  r="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" && printf '%s\n' "${r#origin/}"
+  git -C "$1" config --get init.defaultBranch 2>/dev/null
+  printf 'main\nmaster\n'
+}
+wip_commit() {   # wip_commit SLUG CWD -- 0 when it committed
+  local slug="$1" cwd="$2" top gd br m out defs id=()
+  WIP_WHY=""
+  [ "$WIP_COMMIT" = on ] || { WIP_WHY="WATCHDOG_WIP_COMMIT=$WIP_COMMIT"; return 1; }
+  [ "$DRY" != 1 ] || { WIP_WHY="a dry run"; return 1; }
+  [ -n "$slug" ] && [ "$slug" != - ] && [ -f "$HANDOVERS/STATUS-$slug.md" ] || { WIP_WHY="not a lane with an open handover"; return 1; }
+  command -v git >/dev/null 2>&1 || { WIP_WHY="no git here"; return 1; }
+  [ -n "$cwd" ] && [ -d "$cwd" ] || { WIP_WHY="its folder is unknown"; return 1; }
+  top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ] || { WIP_WHY="$cwd is not in a git worktree"; return 1; }
+  gd="$(git -C "$top" rev-parse --absolute-git-dir 2>/dev/null)" || { WIP_WHY="no git dir for $top"; return 1; }
+  br="$(git -C "$top" symbolic-ref -q --short HEAD 2>/dev/null)" || { WIP_WHY="detached HEAD in $top"; return 1; }
+  # Read into a variable, THEN matched. Piped straight into `grep -q` this
+  # check failed OPEN: grep exits at the first match, the function writing
+  # the list dies of SIGPIPE, and under pipefail the pipeline is then false
+  # -- "not a default branch" -- exactly when it matched. MEASURED in this
+  # check's own test, which committed on main.
+  defs="$(wip_default_branch "$top")"
+  if grep -qxF -- "$br" <<<"$defs"; then WIP_WHY="$top is on $br, a default branch"; return 1; fi
+  for m in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply; do
+    [ -e "$gd/$m" ] && { WIP_WHY="$top is in the middle of a ${m%_HEAD} (${m})"; return 1; }
+  done
+  [ -e "$gd/index.lock" ] && { WIP_WHY="$top's index is locked (git is running there)"; return 1; }
+  [ -n "$(git -C "$top" status --porcelain 2>/dev/null | head -1)" ] || { WIP_WHY="nothing changed in $top"; return 1; }
+  [ -n "$(git -C "$top" config user.email 2>/dev/null)" ] || id=(-c user.name="muxtopus watchdog" -c user.email="muxtopus-watchdog@localhost")
+  if ! out="$(timeout 60 git -C "$top" add -A 2>&1)"; then WIP_WHY="git add failed in $top: ${out:0:200}"; return 1; fi
+  if ! out="$(timeout 120 git -C "$top" "${id[@]}" commit -q -m "wip: $slug checkpoint" 2>&1)"; then
+    WIP_WHY="git commit failed in $top (a hook? nothing was pushed, the changes stay staged): ${out:0:200}"; return 1
+  fi
+  WIP_WHY="committed $(git -C "$top" rev-parse --short HEAD 2>/dev/null) on $br in $top"
+  return 0
+}
+# One log line per attempt worth reading; "nothing changed" and "not a lane"
+# are every idle window on every wind-down, and say nothing.
+wip_commit_logged() {   # wip_commit_logged SLUG CWD WHEN
+  if wip_commit "$1" "$2"; then log "wip commit for $1 ($3): $WIP_WHY -- not pushed (WATCHDOG_WIP_COMMIT)"
+  else case "$WIP_WHY" in WATCHDOG_WIP_COMMIT=*|"a dry run"|"not a lane"*|"nothing changed"*) ;;
+         *) log "no wip commit for $1 ($3): $WIP_WHY" ;; esac
+  fi
+}
+
 # Hand a WORKING session one line about its budget, at most once per band per
 # limit window. The session is never told why -- it reads as an instruction,
 # not as a negotiation -- and this ledger is the only place the reason is
 # recorded, which is the whole point of deciding out here.
 wind_down() {
-  local sid="$1" name="$2" ctx="$3" st="$4" oo="$5" spct="$6" wpct="$7" key="$8" now="$9"
+  local sid="$1" name="$2" ctx="$3" st="$4" oo="$5" spct="$6" wpct="$7" key="$8" now="$9" wcwd="${10-}"
   [ -f "$MONITOR" ] || return 0
   # A dry run reports; it never speaks to a session.
   [ "$DRY" = 1 ] && return 0
@@ -1221,6 +1295,9 @@ wind_down() {
   local msg reset
   reset="$(usage_val session_reset)"
   if [ "$b" = 2 ]; then
+    # What is on disk is committed first (wip_commit): the request below then
+    # lands on a tree that is already safe.
+    wip_commit_logged "$(lane_slug_of "$name")" "$wcwd" "budget checkpoint"
     msg="Budget checkpoint: land the step you are on now and commit it, then write a handoff to $HANDOVERS/STATUS-$(lane_slug_of "$name").md saying what is done, what is next and anything half-finished. Then stop. The budget resets at ${reset:-the top of the hour}; do not start what you cannot finish before then."
   else
     msg="Budget note: this window is past the halfway mark. Stop spawning subagents unless a task genuinely needs one, and prefer targeted greps and partial reads over whole files."
@@ -1626,6 +1703,142 @@ sched_under_slug() {
   [ -n "$SCHED_NAMED" ] || sched_named_slugs
   case "$SCHED_UNDER" in *" $1 "*) return 0 ;; esac
   return 1
+}
+
+# WHAT A BRIEF NEEDS ON DISK: `inputs:`. A brief names the files it was
+# written against -- a plan, a feedback note, another lane's report -- in
+# prose, and assumes the machine it lands on has them. MEASURED on a wave
+# handed to a second machine: one lane found seven of its inputs only on the
+# machine that wrote the brief, started anyway, and guessed. So an entry may
+# DECLARE them:
+#
+#   inputs: plans/wave-3.md, lanes-30/fw-voice/README.md
+#
+# paths relative to the folder the schedules live in (~/.code by default),
+# separated by commas or blanks. Right before the launch -- on the machine
+# that will run the lane: asked over ssh for a host: entry, and asked again
+# by that machine's own watchdog -- each is tested, and if one is missing the
+# lane is NOT started: the entry reads `blocked: inputs missing: ...` in the
+# dashboard, the orchestrator is told once (inputs_tell), and it launches on
+# the first pass that finds them all. Nothing is copied unless a person asks
+# (--sync-inputs): a file that travels on its own is how a private one
+# leaves.
+#
+# WHAT MAY NEVER BE LISTED. A security lane's tree and a private one are not
+# inputs for anybody: a path with a component named sec-* or .private-sec*,
+# or a sec lane's handover or questions file, is refused -- by `--check`
+# (so by mux-lint), by the launch (STALLED: it can never run until the line
+# is edited) and by --sync-inputs. So is anything that is not plainly inside
+# the root: an absolute path, a ~, a `..`. Fail closed: a list that cannot be
+# read as safe launches nothing.
+INPUTS_ROOT="$(dirname "$SCHEDULES")"
+INPUTS_TOLD="$STATE_DIR/inputs-told"
+INPUTS_WHY=""; INPUTS_MISSING=""
+sched_inputs() { sched_field "$1" inputs | tr ', \t' '\n\n\n' | sed '/^$/d'; }
+# Why PATH may not be an input: the reason on stdout and 0, or 1 when it may.
+input_refused() {
+  local p="$1" c rest
+  case "$p" in
+    /*) printf 'an absolute path (inputs are relative to %s)' "~/$(rel_home "$INPUTS_ROOT")"; return 0 ;;
+    '~'*) printf 'starts with ~ (inputs are relative to %s)' "~/$(rel_home "$INPUTS_ROOT")"; return 0 ;;
+    *[!A-Za-z0-9._/+@%=-]*) printf 'a character outside A-Za-z0-9 . _ / + @ %% = - (no blanks, quotes or wildcards)'; return 0 ;;
+  esac
+  rest="$p/"
+  while [ -n "$rest" ]; do
+    c="${rest%%/*}"; rest="${rest#*/}"
+    case "$c" in
+      ..) printf 'a .. component (it could leave %s)' "~/$(rel_home "$INPUTS_ROOT")"; return 0 ;;
+      sec-*|.private-sec*) printf 'private: %s is a security or private tree, which is never an input' "$c"; return 0 ;;
+      STATUS-sec-*|QUESTIONS-sec-*) printf 'private: %s belongs to a security lane, which is never an input' "$c"; return 0 ;;
+    esac
+  done
+  return 1
+}
+# inputs_check ENTRY [HOST]: 0 all there (or none declared); 1 some missing
+# (INPUTS_MISSING, blocked); 2 a path that may not be listed (stalled); 3 the
+# host did not answer (held). INPUTS_WHY is the sentence for the dashboard.
+inputs_check() {
+  local f="$1" h="${2:-local}" p why out line list=() miss=()
+  INPUTS_WHY=""; INPUTS_MISSING=""
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if why="$(input_refused "$p")"; then INPUTS_WHY="STALLED: inputs: $p -- $why"; return 2; fi
+    list+=("$p")
+  done < <(sched_inputs "$f")
+  [ ${#list[@]} -gt 0 ] || return 0
+  if [ "$h" = local ]; then
+    for p in "${list[@]}"; do [ -e "$INPUTS_ROOT/$p" ] || miss+=("$p"); done
+  else
+    # One ssh call for the whole list, and a last word that proves the loop
+    # ran to its end: no answer is "could not check", never "all there".
+    out="$(host_sh "$h" "for p in $(printf '%q ' "${list[@]}"); do [ -e $(far_path "$INPUTS_ROOT")/\"\$p\" ] || printf 'MISSING %s\\n' \"\$p\"; done; echo INPUTS-CHECKED" 2>/dev/null)" || out=""
+    case "$out" in
+      *INPUTS-CHECKED) ;;
+      *) INPUTS_WHY="held: could not check this entry's inputs on $h (it did not answer)"; return 3 ;;
+    esac
+    while IFS= read -r line; do case "$line" in "MISSING "*) miss+=("${line#MISSING }") ;; esac; done <<<"$out"
+  fi
+  [ ${#miss[@]} -gt 0 ] || return 0
+  INPUTS_MISSING="$(printf '%s, ' "${miss[@]}")"; INPUTS_MISSING="${INPUTS_MISSING%, }"
+  INPUTS_WHY="blocked: inputs missing$([ "$h" != local ] && printf ' on %s' "$h"): $INPUTS_MISSING (${#miss[@]} of ${#list[@]}, under ~/$(rel_home "$INPUTS_ROOT"))"
+  return 1
+}
+# THE ORCHESTRATOR IS TOLD ONCE per entry and list of missing files, through
+# `mux-send orchestrator` -- this machine's configured orchestrator window
+# (MUXTOPUS_ORCHESTRATOR), so the line cannot land in whichever window
+# happens to be number 2 here -- and, where none is configured, in the
+# entry's parent window. Neither: the dashboard and the log still say it.
+inputs_tell() {
+  local f="$1" h="${2:-local}" b key slug parent pane msg to=""
+  [ "$DRY" != 1 ] || return 0
+  b="$(basename "$f")"; key="$b"$'\t'"$h"$'\t'"$INPUTS_MISSING"
+  grep -qxF -- "$key" "$INPUTS_TOLD" 2>/dev/null && return 0
+  slug="$(sched_slug "$f")"
+  msg="[muxtopus] Lane $slug is NOT started -- $INPUTS_WHY. It launches on the first watchdog pass that finds them all$([ "$h" != local ] && printf ' on %s' "$h"). $([ "$h" != local ] && printf 'To copy the ones this machine has: %s --sync-inputs %s (never a private path).' "$SELF" "$f")"
+  if "$WD_SRC/mux-send" orchestrator "$msg" >/dev/null 2>&1; then to="the orchestrator window"
+  else
+    parent="$(sched_parent "$f")"
+    if [ -n "$parent" ] && pane="$(lane_pane_of "$parent")" && "$WD_SRC/mux-send" "$pane" "$msg" >/dev/null 2>&1; then to="its parent $parent"; fi
+  fi
+  { grep -vF -- "$b"$'\t' "$INPUTS_TOLD" 2>/dev/null; printf '%s\n' "$key"; } > "$INPUTS_TOLD.tmp" && mv -f "$INPUTS_TOLD.tmp" "$INPUTS_TOLD"
+  log "schedule $b: ${to:+told $to: }${to:-nobody could be told (no MUXTOPUS_ORCHESTRATOR window, no parent window): }$INPUTS_WHY"
+}
+inputs_clear() {   # the entry launched, or has no missing input any more
+  local b; b="$(basename "$1")"
+  grep -qF -- "$b"$'\t' "$INPUTS_TOLD" 2>/dev/null || return 0
+  grep -vF -- "$b"$'\t' "$INPUTS_TOLD" > "$INPUTS_TOLD.tmp"; mv -f "$INPUTS_TOLD.tmp" "$INPUTS_TOLD"
+}
+# --sync-inputs ENTRY: copy the entry's inputs to the host it runs on. By
+# hand, on purpose (see above). Per path: refused (never copied), not here
+# either, or copied -- with the private names excluded INSIDE a listed
+# folder too, and a path that resolves (through a link) to somewhere a
+# refused name would be is refused like the name itself.
+inputs_sync() {
+  local f="$1" h p why rp root rsh rc=0 n=0 any=0
+  [ -f "$f" ] || { echo "--sync-inputs: no such entry: $f" >&2; return 2; }
+  h="$(sched_field "$f" host)"; [ -n "$h" ] || h="${MUXTOPUS_LANE_HOST:-}"; h="${h%:held}"
+  case "$h" in ''|-|local) echo "--sync-inputs: $(basename "$f") runs on this machine (no host:): nothing to copy" >&2; return 2 ;; esac
+  mux_host_ssh "$h" || { echo "--sync-inputs: no host '$h' in hosts.conf" >&2; return 2; }
+  rsh="$(printf '%q ' "${MUX_HOST_SSH[@]:0:${#MUX_HOST_SSH[@]}-1}")"
+  root="$(readlink -f "$INPUTS_ROOT")"
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    any=1
+    if why="$(input_refused "$p")"; then echo "refused  $p -- $why"; rc=1; continue; fi
+    [ -e "$INPUTS_ROOT/$p" ] || { echo "not here $p -- it is missing on this machine too"; rc=1; continue; }
+    rp="$(readlink -f "$INPUTS_ROOT/$p")"
+    case "$rp" in
+      "$root"/*) if why="$(input_refused "${rp#"$root"/}")"; then echo "refused  $p -- it resolves to ${rp#"$root"/}: $why"; rc=1; continue; fi ;;
+      *) echo "refused  $p -- it resolves to a place outside ~/$(rel_home "$INPUTS_ROOT")"; rc=1; continue ;;
+    esac
+    if ( cd "$INPUTS_ROOT" && rsync -a --relative --exclude 'sec-*' --exclude '.private-sec*' --exclude 'STATUS-sec-*' --exclude 'QUESTIONS-sec-*' \
+           -e "$rsh" "./$p" "${MUX_HOST_SSH[-1]}:$(rel_home "$INPUTS_ROOT")/" ) </dev/null >/dev/null 2>&1; then
+      echo "copied   $p -> $h"; n=$(( n + 1 ))
+    else echo "failed   $p -- rsync to $h did not succeed"; rc=1; fi
+  done < <(sched_inputs "$f")
+  [ "$any" = 1 ] || { echo "--sync-inputs: $(basename "$f") declares no inputs:" >&2; return 2; }
+  [ "$n" -gt 0 ] && log "schedule $(basename "$f"): --sync-inputs copied $n input(s) to $h"
+  return "$rc"
 }
 
 # Record a verdict for one entry, and LOG IT ONLY WHEN IT CHANGES.
@@ -4265,6 +4478,20 @@ sched_check_one() {
     fi
   fi
   kv status "${st:-(missing)}"
+  # inputs: every path, and whether it may be listed at all. "Not here now"
+  # is not a fault of the entry -- the file may arrive, or live on its host --
+  # but a path that is refused is: the entry can never launch with it.
+  local inp iwhy ihost n_in=0
+  ihost="$(sched_host "$f")"
+  while IFS= read -r inp; do
+    [ -n "$inp" ] || continue
+    n_in=$(( n_in + 1 ))
+    [ "$n_in" = 1 ] && kv inputs "relative to ~/$(rel_home "$INPUTS_ROOT"); tested on $([ "$ihost" = local ] && printf 'this machine' || printf '%s' "$ihost") right before the launch -- one missing: not started (blocked: inputs missing)"
+    if iwhy="$(input_refused "$inp")"; then kv "" "-- inputs: $inp is refused: $iwhy"; rcout=1
+    elif [ "$ihost" != local ]; then kv "" "$inp"
+    elif [ -e "$INPUTS_ROOT/$inp" ]; then kv "" "$inp   (here)"
+    else kv "" "$inp   (not here now -- it would hold the launch)"; fi
+  done < <(sched_inputs "$f")
   after="$(sched_field "$f" after)"
   blocked=""
   if [ -n "$after" ]; then
@@ -4526,6 +4753,16 @@ check_schedules() {
     elif [ "$MEM_HELD" = 1 ]; then
       sched_note "$f" held "$MEM_WHY"; continue
     fi
+    # ITS DECLARED INPUTS, on the machine that would run it -- asked of an
+    # entry that would otherwise launch now, so a lane waiting for its time
+    # costs no ssh call. Missing: not started, and the orchestrator told once.
+    inputs_check "$f" "$host"; rc=$?
+    case "$rc" in
+      1) sched_note "$f" blocked "$INPUTS_WHY"; inputs_tell "$f" "$host"; continue ;;
+      2) sched_note "$f" stalled "$INPUTS_WHY"; continue ;;
+      3) sched_note "$f" held "$INPUTS_WHY"; continue ;;
+    esac
+    inputs_clear "$f"
     # DUE: judged by the budget below, in priority order, not here.
     prio="$(budget_prio_of_entry "$f")"
     due+=("$(budget_prio_rank "$prio")"$'\t'"$prio"$'\t'"$f"$'\t'"$SCHED_WHY_TXT${dep_ok:+; $dep_ok}"$'\t'"$host")
@@ -6053,6 +6290,9 @@ report_pass() {
        && at_cap_checkpoint "$(lane_slug_of "$name")"; then
       [ -n "$last" ] && continue
       name="$(lane_slug_of "$name")"; kind=checkpoint
+      # It stopped at its cap and was told to commit first; what it left
+      # uncommitted is committed now, once, so the relaunch starts from git.
+      [ -n "$pane" ] && wip_commit_logged "$name" "${SNAP_CWD[$pane]-}" "at its context cap"
       detail="stopped at its context cap (its handover says CHECKPOINT for relaunch); not nudged -- relaunch it fresh from its handover"
     fi
     # THE NUDGE, before the report, so the report can say it happened.
@@ -6776,7 +7016,7 @@ pass() {
     fi
 
     wound="$(last_wound "$sid")"
-    wind_down "$sid" "$name" "$ctx" "$state" "$optout" "$spct" "$wpct" "$rkey" "$now"
+    wind_down "$sid" "$name" "$ctx" "$state" "$optout" "$spct" "$wpct" "$rkey" "$now" "$cwd"
 
     acted=""
     if [ "$state" = "due" ]; then
@@ -7200,6 +7440,12 @@ if [ "$MODE" = migrate ]; then
     migrate_window_names && : > "$NAMES_MIGRATED"
   fi
   exit 0
+fi
+
+if [ "$MODE" = sync-inputs ]; then
+  [ -n "$SYNC_ARG" ] || { echo "usage: claude-watchdog.sh --sync-inputs <schedule entry>" >&2; exit 2; }
+  [ -f "$SYNC_ARG" ] || SYNC_ARG="$SCHEDULES/${SYNC_ARG%.md}.md"
+  inputs_sync "$SYNC_ARG"; exit $?
 fi
 
 if [ "$MODE" = restore ]; then

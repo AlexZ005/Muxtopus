@@ -143,6 +143,7 @@ WATCHDOG_LOST_RUN_NUDGE=on
 WATCHDOG_LOST_RUN_RETRIES=2
 WATCHDOG_LOST_RUN_COOLDOWN=30
 WATCHDOG_WOUND_RESUME=on
+WATCHDOG_WIP_COMMIT=on
 WATCHDOG_MEM_GUARD=on
 WATCHDOG_MEM_MIN_GB=4
 WATCHDOG_SWAP_MAX_PCT=80
@@ -474,6 +475,10 @@ mux_key_help() {
                             echo "mux-done list; mux-done retry <label> requeues it by hand."  ;;
     WATCHDOG_LOST_RUN_COOLDOWN) echo "Minutes between two requeue asks for the same lost run (default 30),"
                             echo "and how long the last one waits before the parent is told."  ;;
+    WATCHDOG_WIP_COMMIT)    echo "on|off. Before a lane is told to checkpoint (the hard budget band) and"
+                            echo "when it stops at its context cap, its uncommitted work is committed as"
+                            echo "'wip: <slug> checkpoint' on its own branch. Never pushed; never on the"
+                            echo "default branch, a detached HEAD or mid-merge/rebase." ;;
     WATCHDOG_WOUND_RESUME)  echo "on|off. A window wound down at the HARD band was told to stop, so it"
                             echo "never prints the limit banner the resume path watches for. With this"
                             echo "on, such a window is sent the continue message once its budget window"

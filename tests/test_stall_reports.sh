@@ -183,6 +183,12 @@ rm -f "$HO/QUESTIONS-nud.md"
 # never typed into (any text starts a turn in the context it stopped to
 # leave), and its parent hears `checkpoint <slug>` once.
 for variant in last then-msq top; do
+  # What it left uncommitted is committed for it (WATCHDOG_WIP_COMMIT), once.
+  if [ "$variant" = last ]; then
+    git init -q -b main "$WK/caplast"
+    ( cd "$WK/caplast" && echo one > a && git add -A && git -c user.name=t -c user.email=t@example.com commit -q -m first \
+      && git checkout -q -b lane/caplast && echo two >> a && echo new > b )
+  fi
   lane cap$variant listen; old_turn cap$variant 30; sleep 2; tree cap$variant orch
   printf '# cap\nresume here: x\nCHECKPOINT for relaunch\n' > "$HO/STATUS-cap$variant.md"
   [ "$variant" = then-msq ] && printf 'msq: 3 calls, 2 useful\n' >> "$HO/STATUS-cap$variant.md"
@@ -194,7 +200,14 @@ for variant in last then-msq top; do
   check "cap ($variant): nothing is typed into it" bash -c "[ -z \"\$(cat '$HOME/heard-cap$variant' 2>/dev/null)\" ]"
   check "cap ($variant): the parent hears 'checkpoint cap$variant'" [ "$(heard orch | grep -c "checkpoint cap$variant (claude:[0-9]*): stopped at its context cap")" = $(( n + 1 )) ]
   check "cap ($variant): ..not that it stalled, nor a nudge" bash -c "! tail -1 '$HOME/heard-orch' | grep -q 'stalled cap$variant ' && ! tail -1 '$HOME/heard-orch' | grep -oE 'checkpoint cap$variant [^;]*' | grep -q 'nudged it to continue'"
+  if [ "$variant" = last ]; then
+    check "cap (last): its uncommitted work is committed on its branch: wip: caplast checkpoint" \
+      [ "$(git -C "$WK/caplast" log -1 --format='%D %s')" = "HEAD -> lane/caplast wip: caplast checkpoint" ] && [ -z "$(git -C "$WK/caplast" status --porcelain)" ]
+    check "cap (last): ..and the log says when" grep -q 'wip commit for caplast (at its context cap): committed' "$ST/log"
+    echo three >> "$WK/caplast/a"
+  fi
   pass; age_ledger; pass
+  [ "$variant" = last ] && check "cap (last): ..once: a later edit is not committed behind its back" [ "$(git -C "$WK/caplast" rev-list --count HEAD)" = 2 ]
   check "cap ($variant): ..once: not again an hour on" [ "$(heard orch | grep -c "checkpoint cap$variant ")" = $(( n + 1 )) ]
   check "cap ($variant): ..and still nothing typed into it" bash -c "[ -z \"\$(cat '$HOME/heard-cap$variant' 2>/dev/null)\" ]"
 done
