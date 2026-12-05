@@ -343,6 +343,8 @@ def waiting_for(row: dict, handovers: Path) -> list[str]:
 # a lane takes.
 _RUN_MIN, _RUN_MAX = 1.0, 7 * 24 * 60.0
 USUAL_MIN_RUNS = 3
+# How many lanes a row names before it counts the rest: the title shares the cell.
+WAITING_NAMED = 2
 
 
 def run_minutes(row: dict, handovers: Path) -> float | None:
@@ -351,7 +353,10 @@ def run_minutes(row: dict, handovers: Path) -> float | None:
     if row.get("status") != "launched" or not row.get("launched"):
         return None
     try:
-        t0 = time.mktime(time.strptime(row["launched"][:16], "%Y-%m-%d %H:%M"))
+        # The executor writes minutes; a hand may have added seconds.
+        stamp = " ".join(row["launched"].split()).rsplit(":", 1)[0] \
+            if row["launched"].count(":") > 1 else row["launched"].strip()
+        t0 = time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M"))
         t1 = (handovers / "done" / ("STATUS-%s.md" % row.get("resolved", ""))).stat().st_mtime
     except (ValueError, OSError, OverflowError):
         return None
@@ -409,8 +414,8 @@ def row_hint(row: dict, usual: dict, handovers: Path) -> str:
         return ""
     deps = waiting_for(row, handovers)
     if deps:
-        more = " (+%d)" % (len(deps) - 2) if len(deps) > 2 else ""
-        bits.append("waiting for: %s%s" % (", ".join(deps[:2]), more))
+        more = " (+%d)" % (len(deps) - WAITING_NAMED) if len(deps) > WAITING_NAMED else ""
+        bits.append("waiting for: %s%s" % (", ".join(deps[:WAITING_NAMED]), more))
     key = usual_key(row)
     if key in usual and (row.get("status") == "pending"
                          or (row.get("status") == "launched"

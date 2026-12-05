@@ -40,7 +40,10 @@ def ok(cond, what):
 
 HO = tmp / "handovers"
 (HO / "done").mkdir(parents=True)
-NOW = time.time()
+# On a minute boundary: `launched:` is written to the minute, and a run timed
+# from a clock mid-minute would be up to a minute "longer" than it was --
+# which moved the median on some seconds of the clock and not on others.
+NOW = float(int(time.time()) // 60 * 60)
 
 
 def row(slug, status="pending", after="", template="lane", model="opus", launched_ago=None):
