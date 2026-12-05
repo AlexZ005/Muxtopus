@@ -6,6 +6,7 @@
 #   mux-done mark [--slug S] <label> <summary...>      write a marker yourself
 #   mux-done ack  [--slug S] [<label>]                 the lane has read it (or all of them)
 #   mux-done list [--slug S]                           what is waiting, running, or lost
+#   mux-done retry [--slug S] [--detach] <label>       start a LOST run again, the same command
 #
 # THE PROBLEM. A lane starts a three-hour battery in the background and ends
 # its turn; Claude Code wakes it with a task notification when the command
@@ -41,6 +42,15 @@
 # same command (WATCHDOG_LOST_RUN_NUDGE), and tells the parent when the same
 # label is lost twice. Starting the label again clears its .lost and carries
 # the count; `ack <label>` clears it too (a run you stopped on purpose).
+# The watchdog asks WATCHDOG_LOST_RUN_RETRIES times (default 2), at least
+# WATCHDOG_LOST_RUN_COOLDOWN minutes apart (default 30), and every ask is a
+# line in <label>.tries, which `list` prints under the lost run. `retry
+# <label>` is the same requeue by hand, for a person or an orchestrator who
+# does not want to wait for the cooldown or whose lane used its asks up: it
+# reads the folder and the command from the .lost file and runs exactly
+# `mux-done run <label> -- <that command>` there, so the count carries and
+# the watchdog watches it as before. It refuses a label that is not lost --
+# running, finished or unknown -- rather than start a second copy.
 #
 # --detach: OUT OF THE REAPER'S REACH. The reaper kills the tool shell's
 # process group and every process it can walk down to by parent pid (read
@@ -116,6 +126,7 @@ case "$cmd" in
     sum="${sum//$'\t'/ }"
     printf '%s rc=%s %sm: %s (log %s)\n' "$label" "$rc" $(( ($(date +%s) - t0 + 59) / 60 )) "${sum:0:400}" "$log" > "$(dir)/$label.done.tmp"
     mv -f "$(dir)/$label.done.tmp" "$(dir)/$label.done"
+    rm -f "$(dir)/$label.tries"
     # Only our own: a second run of the same label may have written it since.
     [ "$(cut -f1 "$run" 2>/dev/null)" = "$$" ] && rm -f "$run"
     exit "$rc" ;;
@@ -143,8 +154,31 @@ case "$cmd" in
     echo "mux-done: stopped $label (process group $p)" ;;
   ack)
     need_slug
-    if [ -n "${1:-}" ]; then rm -f "$(dir)/$(safe "$1").done" "$(dir)/$(safe "$1").lost"
-    else rm -f "$(dir)"/*.done "$(dir)"/*.lost; fi ;;
+    if [ -n "${1:-}" ]; then rm -f "$(dir)/$(safe "$1").done" "$(dir)/$(safe "$1").lost" "$(dir)/$(safe "$1").tries"
+    else rm -f "$(dir)"/*.done "$(dir)"/*.lost "$(dir)"/*.tries; fi ;;
+  retry)
+    need_slug
+    detach=""; [ "${1:-}" = --detach ] && { detach=--detach; shift; }
+    label="$(safe "${1:-}")"
+    [ -n "$label" ] || { echo "usage: mux-done retry [--slug S] [--detach] <label>" >&2; exit 2; }
+    f="$(dir)/$label.lost"
+    # A .run whose process is gone is lost too; the watchdog has not renamed it yet.
+    if [ ! -f "$f" ] && [ -f "$(dir)/$label.run" ]; then
+      IFS=$'\t' read -r p ps _ < "$(dir)/$label.run"
+      [ "$(pid_start "$p")" = "$ps" ] && { echo "mux-done: $label is running (pid $p): not started a second time" >&2; exit 1; }
+      f="$(dir)/$label.run"
+    fi
+    [ -f "$f" ] || { echo "mux-done: no lost run $label for $slug (mux-done list shows what there is)" >&2; exit 1; }
+    IFS=$'\t' read -r _ _ _ _ cwd c < "$f"
+    [ -n "$c" ] || { echo "mux-done: $f names no command" >&2; exit 1; }
+    cd "$cwd" 2>/dev/null || { echo "mux-done: the run's folder is gone: $cwd" >&2; exit 1; }
+    # A .run left by a dead process becomes the .lost `run` expects, so the count carries.
+    [ "${f##*.}" = run ] && mv -f "$f" "$(dir)/$label.lost"
+    printf '%s\tmux-done retry\tby hand\t-\n' "$(date +%s)" >> "$(dir)/$label.tries"
+    echo "mux-done: retrying $label in $cwd: $c" >&2
+    # The command was stored with printf %q by `run`: eval gives the same words back.
+    eval "set -- $c"
+    exec "$(readlink -f "$0")" run --slug "$slug" $detach "$label" -- "$@" ;;
   list)
     need_slug
     for f in "$(dir)"/*.done; do [ -f "$f" ] && cat "$f"; done
@@ -154,10 +188,14 @@ case "$cmd" in
       l="$(basename "$f")"
       if [ "${f##*.}" = lost ] || [ "$(pid_start "$p")" != "$ps" ]; then
         printf '%s LOST: its process is gone and it wrote no result (started %s): %s\n' "${l%.*}" "$(date -d "@$t0" '+%F %H:%M' 2>/dev/null)" "$c"
+        tf="$(dir)/${l%.*}.tries"
+        [ -f "$tf" ] && while IFS=$'\t' read -r tw who what loss; do
+          printf '  attempt %s: %s, %s%s\n' "$(date -d "@$tw" '+%F %H:%M' 2>/dev/null)" "$who" "$what" "$([ "$loss" != - ] && printf ' (%s)' "$loss")"
+        done < "$tf"
       else
         printf '%s running, pid %s since %s: %s\n' "${l%.*}" "$p" "$(date -d "@$t0" '+%H:%M' 2>/dev/null)" "$c"
       fi
     done; exit 0 ;;
   -h|--help) sed -n '2,/^set -uo/{/^#/s/^# \{0,1\}//p}' "$0" ;;
-  *) echo "usage: mux-done run|stop|mark|ack|list ... (--help)" >&2; exit 2 ;;
+  *) echo "usage: mux-done run|stop|mark|ack|list|retry ... (--help)" >&2; exit 2 ;;
 esac

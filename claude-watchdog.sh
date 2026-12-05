@@ -307,7 +307,18 @@ DONE_DIR="$STATE_DIR/done"
 # wrapping the run -- and because Claude Code's own notice tells the lane NOT
 # to restart it "until asked". off types nothing; --health still lists it.
 LOST_NUDGE="${WATCHDOG_LOST_RUN_NUDGE:-on}"
-LOST_RENUDGE_MIN=30
+# HOW MANY TIMES, AND HOW FAR APART. These were fixed at two lines thirty
+# minutes apart, which is right for a reaped e2e rerun and too few for a run
+# that dies on a cold start or a model download: such a lane needs a third
+# ask, and one that is plainly broken needs none. RETRIES is the number of
+# requeue asks typed for ONE loss of a label (0: none, the parent hears at
+# once); COOLDOWN the minutes between two of them. Every ask is one line in
+# <label>.tries beside the .lost, which `mux-done list` prints. Not a number:
+# the default, said in the log once -- a typo must not turn the asks off.
+LOST_RETRIES="${WATCHDOG_LOST_RUN_RETRIES:-2}"
+LOST_RENUDGE_MIN="${WATCHDOG_LOST_RUN_COOLDOWN:-30}"
+case "$LOST_RETRIES" in ''|*[!0-9]*) LOST_BAD="WATCHDOG_LOST_RUN_RETRIES='$LOST_RETRIES' is not a number: using 2"; LOST_RETRIES=2 ;; esac
+case "$LOST_RENUDGE_MIN" in ''|*[!0-9]*) LOST_BAD="${LOST_BAD:+$LOST_BAD; }WATCHDOG_LOST_RUN_COOLDOWN='$LOST_RENUDGE_MIN' is not a number: using 30"; LOST_RENUDGE_MIN=30 ;; esac
 # off, or minutes: a `done` window idle this long is closed, under the
 # sweep's closure rule (report_close). off by default: closing is the one
 # thing here that cannot be taken back.
@@ -5617,7 +5628,9 @@ report_collect() {
     [ "$lnud" -gt 0 ] 2>/dev/null && d+=" (last $(date -d "@$llast" '+%H:%M' 2>/dev/null))"
     lkind=lost
     if [ "$lcnt" -ge 1 ] 2>/dev/null; then lkind=lost-again
-    elif [ "$lnud" -ge 2 ] 2>/dev/null && [ $(( now - llast )) -ge $(( LOST_RENUDGE_MIN * 60 )) ]; then
+    elif [ "$LOST_RETRIES" = 0 ] && [ "$LOST_NUDGE" = on ]; then
+      lkind=lost-again; d+=" (WATCHDOG_LOST_RUN_RETRIES=0: it is not asked to requeue; mux-done retry $llabel does it by hand)"
+    elif [ "$lnud" -ge "$LOST_RETRIES" ] 2>/dev/null && [ "$lnud" -gt 0 ] && [ $(( now - llast )) -ge $(( LOST_RENUDGE_MIN * 60 )) ]; then
       lkind=lost-again; d+=" and it has not requeued it"
     fi
     pane="$(lane_pane_of "$lslug")"; name="$lslug"
@@ -5904,11 +5917,14 @@ pid_start_of() { local s; read -r s 2>/dev/null < "$PROC/$1/stat" || return 0; s
 # What a lost run is called: an e2e job when it ran one.
 lost_what() { case "$1" in *e2e*) printf 'e2e job' ;; *) printf 'job' ;; esac; }
 
+lost_nth() { case "$1" in 2) printf Second ;; 3) printf Third ;; 4) printf Fourth ;; *) printf 'Notice %s, another' "$1" ;; esac; }
+
 lost_pass() {
   local now="$1" enabled="$2" f d label p ps t0 cnt cwd cmd cause pane st text msg prio
   local slug when nud last k rest
   [ -d "$DONE_DIR" ] && [ "$DRY" != 1 ] || return 0
-  find "$DONE_DIR" -type f -name '*.lost' -mtime +7 -delete 2>/dev/null
+  [ -n "${LOST_BAD-}" ] && { log "$LOST_BAD"; LOST_BAD=""; }
+  find "$DONE_DIR" -type f \( -name '*.lost' -o -name '*.tries' \) -mtime +7 -delete 2>/dev/null
   report_load
   # 1. The runs that are gone without a result become .lost.
   for f in "$DONE_DIR"/*/*.run; do
@@ -5935,8 +5951,8 @@ lost_pass() {
     { IFS=$'\t' read -r p ps t0 cnt cwd cmd; IFS=$'\t' read -r k when nud last cause; } < "$f"
     case "$nud" in ''|*[!0-9]*) nud=0 ;; esac
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
-    [ "$nud" -ge 2 ] && continue
-    [ "$nud" = 1 ] && [ $(( now - last )) -lt $(( LOST_RENUDGE_MIN * 60 )) ] && continue
+    [ "$nud" -ge "$LOST_RETRIES" ] && continue
+    [ "$nud" -ge 1 ] && [ $(( now - last )) -lt $(( LOST_RENUDGE_MIN * 60 )) ] && continue
     # A finished lane is not told to requeue anything.
     [ -f "$HANDOVERS/done/STATUS-$slug.md" ] && [ ! -f "$HANDOVERS/STATUS-$slug.md" ] && continue
     pane="$(lane_pane_of "$slug")" || continue
@@ -5954,12 +5970,15 @@ lost_pass() {
       low-memory*) rest="(low-memory reaper)" ;;
       *) rest="(its process is gone and it wrote no result: the low-memory reaper, a reboot or a kill)" ;;
     esac
-    msg="[muxtopus] $([ "$nud" = 1 ] && printf 'Second notice: ')Your run $label was stopped before it finished $rest. Requeue the same command now (lane rule); say so in STATUS. This is the ask to start it again that Claude Code's notice waits for. It was, in ${cwd:-its folder}: mux-done run $label -- ${cmd:0:300} (in the background, as before). If you stopped it on purpose: mux-done ack $label."
+    msg="[muxtopus] $([ "$nud" -ge 1 ] && printf '%s notice: ' "$(lost_nth $(( nud + 1 )))")Your run $label was stopped before it finished $rest. Requeue the same command now (lane rule); say so in STATUS. This is the ask to start it again that Claude Code's notice waits for. It was, in ${cwd:-its folder}: mux-done run $label -- ${cmd:0:300} (in the background, as before). If you stopped it on purpose: mux-done ack $label."
     if "$WD_SRC/mux-send" "$pane" "$msg" >/dev/null 2>&1; then :
     else log "lost-nudge $slug $label: mux-send could not confirm the line left the box (pane $pane)"; fi
     { head -1 "$f"; printf 'lost\t%s\t%s\t%s\t%s\n' "$when" $(( nud + 1 )) "$now" "$cause"; } > "$f.tmp" && mv -f "$f.tmp" "$f"
+    # The attempt, where `mux-done list` and a person can read it: when, who
+    # asked, which ask of how many, and which loss of this label it was for.
+    printf '%s\twatchdog\task %s of %s\tloss %s\n' "$now" $(( nud + 1 )) "$LOST_RETRIES" $(( cnt + 1 )) >> "$d/$label.tries"
     [ "$BUDGET" = on ] && budget_started nudge "$slug"
-    log "lost-nudged ${RP_NAME[$pane]} (pane $pane): $label lost $(( cnt + 1 )) time(s), nudge $(( nud + 1 )) of 2, WATCHDOG_LOST_RUN_NUDGE=on"
+    log "lost-nudged ${RP_NAME[$pane]} (pane $pane): $label lost $(( cnt + 1 )) time(s), nudge $(( nud + 1 )) of $LOST_RETRIES, next not before ${LOST_RENUDGE_MIN}m, WATCHDOG_LOST_RUN_NUDGE=on"
   done
   return 0
 }
@@ -6149,7 +6168,7 @@ report_health() {
   proc_scan
   tag_prio_map
   report_collect "$now"
-  echo "# account=$MUX_LABEL report=$REPORT stall=${STALL_MIN}m repeat=${REPORT_REPEAT_MIN}m e2e=${REPORT_E2E_MIN}m memory=${REPORT_MEM_MIN}m nudge=$NUDGE_STALLED close-finished=$CLOSE_FINISHED lost-run-nudge=$LOST_NUDGE"
+  echo "# account=$MUX_LABEL report=$REPORT stall=${STALL_MIN}m repeat=${REPORT_REPEAT_MIN}m e2e=${REPORT_E2E_MIN}m memory=${REPORT_MEM_MIN}m nudge=$NUDGE_STALLED close-finished=$CLOSE_FINISHED lost-run-nudge=$LOST_NUDGE lost-run-retries=$LOST_RETRIES lost-run-cooldown=${LOST_RENUDGE_MIN}m"
   # The lane hosts: up or not, their lanes, how old their last status is.
   local lh lf hcol=""
   [ -n "$(lane_hosts)" ] && hcol=1

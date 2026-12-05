@@ -85,6 +85,12 @@ REPORT_KEYS: dict[str, dict] = {
     "WATCHDOG_LOST_RUN_NUDGE": {
         "label": "Ask a lane to requeue a lost run", "kind": "onoff", "default": "on",
         "hint": "a mux-done run stopped before it finished (the low-memory reaper)"},
+    "WATCHDOG_LOST_RUN_RETRIES": {
+        "label": "..how many times", "kind": "text", "check": _minutes,
+        "default": "2", "hint": "asks per lost run; 0 none (the parent hears at once)"},
+    "WATCHDOG_LOST_RUN_COOLDOWN": {
+        "label": "..minutes between two asks", "kind": "text", "check": _minutes,
+        "default": "30", "hint": "also how long the last ask waits before the parent is told"},
 }
 
 

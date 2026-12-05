@@ -140,6 +140,8 @@ WATCHDOG_NUDGE_STALLED=off
 WATCHDOG_CLOSE_FINISHED=off
 WATCHDOG_DONE_NUDGE=5
 WATCHDOG_LOST_RUN_NUDGE=on
+WATCHDOG_LOST_RUN_RETRIES=2
+WATCHDOG_LOST_RUN_COOLDOWN=30
 WATCHDOG_WOUND_RESUME=on
 WATCHDOG_MEM_GUARD=on
 WATCHDOG_MEM_MIN_GB=4
@@ -466,7 +468,12 @@ mux_key_help() {
     WATCHDOG_LOST_RUN_NUDGE) echo "on|off. A run wrapped in mux-done whose process is gone with no result"
                             echo "(Claude Code's low-memory reaper stops idle background shells) is a lost"
                             echo "run: its lane is typed one line asking it to requeue the same command,"
-                            echo "once more after 30 minutes, and a label lost twice goes to the parent."  ;;
+                            echo "again after the cooldown, and a label lost twice goes to the parent."  ;;
+    WATCHDOG_LOST_RUN_RETRIES) echo "How many times the lane is asked to requeue ONE lost run (default 2;"
+                            echo "0: never, its parent hears at once). Each ask is logged and shown by"
+                            echo "mux-done list; mux-done retry <label> requeues it by hand."  ;;
+    WATCHDOG_LOST_RUN_COOLDOWN) echo "Minutes between two requeue asks for the same lost run (default 30),"
+                            echo "and how long the last one waits before the parent is told."  ;;
     WATCHDOG_WOUND_RESUME)  echo "on|off. A window wound down at the HARD band was told to stop, so it"
                             echo "never prints the limit banner the resume path watches for. With this"
                             echo "on, such a window is sent the continue message once its budget window"
