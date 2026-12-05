@@ -233,6 +233,9 @@ STATES: dict[str, tuple[str, str, bool]] = {
     # footer. Red for the same reason -- nothing on this machine is going to
     # touch it -- unless WATCHDOG_NUDGE_STALLED is on.
     "stalled": ("stalled", RED, False),
+    # A question menu left unanswered past WATCHDOG_ASK_MIN: only a person
+    # can move it.
+    "asking": ("asking", RED, True),
     # A WINDOW THE DAEMON ITSELF TOLD TO STOP, whose budget window has come
     # back. Yellow rather than red: unlike `stranded` this one IS going to be
     # touched -- it is the state a row wears for the pass or two between the

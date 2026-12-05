@@ -74,6 +74,15 @@ if [ -z "$pane" ] && [ "$target" = orchestrator ]; then
 fi
 [ -n "$pane" ] || { echo "mux-send: no pane '$target' on this account's tmux server$([ -n "${orch:-}" ] && printf ' (MUXTOPUS_ORCHESTRATOR=%s)' "$orch")" >&2; exit 2; }
 
+# A QUESTION MENU IS NOT AN INPUT BOX. Text typed into an AskUserQuestion is
+# lost and the Enter after it picks whatever option the cursor is on --
+# answering a question in the owner's name. Refused: the footer among the
+# last three non-blank lines, as the watchdog reads it (menu_scan).
+if mux_tmux capture-pane -p -t "$pane" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 3 |
+     grep -qE '^([[:space:]]|│)*Enter to select'; then
+  echo "mux-send: $target is at a question menu (Enter to select): nothing was typed -- answer it there first" >&2; exit 1
+fi
+
 # What the input box holds now. It is the prompt line BETWEEN the last two rule lines (─): a busy window also
 # draws each QUEUED message as a "❯ <text>" line above them, so "the last ❯ line anywhere" read a queued message
 # as the box (MEASURED 2026-10-24: a line typed into a busy orchestrator was queued and reported unsent). The mark,

@@ -78,6 +78,12 @@ REPORT_KEYS: dict[str, dict] = {
         "label": "Close a finished window after (minutes)", "kind": "text",
         "check": _off_or_minutes, "default": "off",
         "hint": "handover in done/, nothing pending under it; off keeps it"},
+    "WATCHDOG_ASK_MIN": {
+        "label": "Report an unanswered question after (minutes)", "kind": "text", "check": _minutes,
+        "default": "15", "hint": "a menu (Enter to select); the orchestrator, once; 0 off"},
+    "WATCHDOG_ASK_PHONE_MIN": {
+        "label": "..and tell the phone after (minutes)", "kind": "text", "check": _minutes,
+        "default": "60", "hint": "the same question, once; 0 off"},
     "WATCHDOG_DONE_NUDGE": {
         "label": "Re-nudge a finished run after (minutes)", "kind": "text",
         "check": _off_or_minutes, "default": "5",

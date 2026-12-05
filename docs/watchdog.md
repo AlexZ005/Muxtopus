@@ -99,6 +99,8 @@ The launch line names which one fired. A budget *reading* older than `WATCHDOG_U
 
 Each window has **one state** and **any number of tags**. The state is the one thing the window needs or is doing, and the watchdog acts on it: `due` is typed into, `needs you` pages the phone, `working` counts toward the budget cap. That is why it stays one word. Everything true *at the same time* goes in the **TAGS** column (`status.tsv`'s 21st field, comma separated, `-` for none). A lane can be `working` with `e2e,serve:5380`, or `done` with a `serve:5352` it forgot to stop.
 
+<a id="asking"></a>**A question menu** (Claude Code's `AskUserQuestion`, or any selection menu whose last lines carry `Enter to select`) is neither idle nor stalled. It reads `needs you` while it is young and **`asking`** once the same question has sat unanswered for `WATCHDOG_ASK_MIN` (15). Then one line with the lane's name and the question's first line goes to the orchestrator — `mux-send orchestrator`, else the lane's parent window — and after `WATCHDOG_ASK_PHONE_MIN` (60) one message goes to the phone. Once each per question. Nothing is ever typed into such a window: the watchdog's own nudges skip it and [`mux-send`](orchestration.md) refuses it, because an Enter would pick an option. The ledger is `asking.tsv` in the state folder.
+
 What `idle` used to hide, decided in this order:
 
 | state | when |

@@ -1679,6 +1679,8 @@ HELP_DIRTY = f"""
     session / week / model (which limit), asking, its priority class,
     compacting, lost (a mux-done run stopped before it finished). One
     state is what the watchdog acts on; tags never trigger.
+    [{RED}]asking[/]   a question menu unanswered past WATCHDOG_ASK_MIN (15m): the
+             orchestrator is told once, the phone after an hour
     [{RED}]stalled[/]  a lane at its prompt past WATCHDOG_STALL_MIN (15m), handover
              open, nothing running: its parent window is told
     [{RED}]stranded[/] NOTHING IS EVER GOING TO TOUCH THIS. A lane, idle past

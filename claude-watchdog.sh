@@ -325,6 +325,12 @@ case "$LOST_RENUDGE_MIN" in ''|*[!0-9]*) LOST_BAD="${LOST_BAD:+$LOST_BAD; }WATCH
 # sweep's closure rule (report_close). off by default: closing is the one
 # thing here that cannot be taken back.
 CLOSE_FINISHED="${WATCHDOG_CLOSE_FINISHED:-off}"
+# A question menu left unanswered: how long until the state reads `asking`
+# and the orchestrator is told, and until the phone is. 0 turns each off.
+ASK_MIN="${WATCHDOG_ASK_MIN:-15}"
+case "$ASK_MIN" in ''|*[!0-9]*) ASK_MIN=15 ;; esac
+ASK_PHONE_MIN="${WATCHDOG_ASK_PHONE_MIN:-60}"
+case "$ASK_PHONE_MIN" in ''|*[!0-9]*) ASK_PHONE_MIN=60 ;; esac
 # THE LEDGER of what has been reported:  key <TAB> first-seen <TAB> last-sent
 # A key is kind:window:pane. Rewritten every pass with only the keys still
 # true, so a problem that ends is forgotten and comes back as new.
@@ -458,6 +464,51 @@ prompt_scan() {
     esac
   done <<<"$out"
   PROMPT_BOX="${PROMPT_BOX%$'\n'}"
+  return 0
+}
+
+# A SELECTION MENU NOBODY HAS ANSWERED (AskUserQuestion and its kin).
+# prompt_scan knows four permission questions by their words; an
+# AskUserQuestion asks anything at all, so it matched none of them. MEASURED
+# 2026-12-05: a lane sat 3.7 h on such a menu, published as `idle`. The words
+# that ARE fixed are the footer's, "Enter to select".
+#
+# ANCHORED AT THE BOTTOM: the footer must be one of the last three non-blank
+# lines (a menu replaces the input box, so nothing is under it), and a
+# numbered first option must sit above it -- a transcript that quotes the
+# footer has an input box below the quote.
+#
+# menu_scan TEXT -> 0 when TEXT ends at such a menu, setting
+#   MENU_Q     the question's first line
+#   MENU_SHA   12 hex of question..footer with ❯ blanked, so a moved cursor is
+#              the same question and a new question is not
+menu_scan() {
+  local text="$1" out
+  MENU_Q=""; MENU_SHA=""
+  [[ "$text" == *"Enter to select"* ]] || return 1
+  out="$(printf '%s\n' "$text" | awk '
+    { sub(/[ \t]+$/, ""); l[NR] = $0 }
+    END {
+      for (i = NR; i >= 1 && seen < 3; i--) {
+        if (l[i] ~ /^[ \t]*$/) continue
+        seen++
+        if (l[i] ~ /^([ \t]|│)*Enter to select/) { f = i; break }
+      }
+      if (!f) exit 1
+      for (i = f - 1; i >= 1 && i > f - 60; i--) if (l[i] ~ /^([ \t]|│)*(❯ +)?1\. /) { o = i; break }
+      if (!o) exit 1
+      i = o - 1
+      while (i >= 1 && l[i] ~ /^([ \t]|│)*$/) i--
+      q = o
+      for (; i >= 1; i--) {
+        if (l[i] ~ /^([ \t]|│)*$/ || l[i] ~ /^[ \t]*(─|☐|☒|←|●|⎿)/) break
+        q = i
+      }
+      s = l[q]; sub(/^([ \t]|│)+/, "", s); sub(/([ \t]|│)+$/, "", s); print "Q " s
+      for (i = q; i <= f; i++) { s = l[i]; gsub("❯", " ", s); print "S " s }
+    }')" || return 1
+  MENU_SHA="$(sed -n 's/^S //p' <<<"$out" | sha1sum)"; MENU_SHA="${MENU_SHA:0:12}"
+  MENU_Q="$(sed -n 's/^Q //p' <<<"$out" | tr '\t' ' ')"
   return 0
 }
 
@@ -5870,6 +5921,8 @@ report_collect() {
         [[ ",$tags," == *",asking,"* ]] && d+="; its QUESTIONS file is unanswered"
         report_add "$st" "$st:$name:$pane" "$name" "$pane" "$(report_parent_of "$name")" 0 "$d" ;;
       waiting)
+        # A question menu has its own clock and its own message (ask_pass).
+        [ -n "${MENU_PANE[$pane]-}" ] && continue
         report_add prompt "prompt:$name:$pane" "$name" "$pane" "$(report_parent_of "$name")" 0 \
           "waits at a permission or question prompt nobody has answered" ;;
       due|queued|resume-due)
@@ -5991,14 +6044,14 @@ report_target() {
   fi
   st="${RP_STATE[$pane]}"
   case "$st" in
-    waiting|limited|due|queued|resume-due|paused)
+    waiting|asking|limited|due|queued|resume-due|paused)
       REPORT_WHY="parent $parent is $st"; return 1 ;;
   esac
   if [ "${RP_OPT[$pane]-0}" = 1 ]; then REPORT_WHY="parent $parent is opted out"; return 1; fi
   if [ "$enabled" != 1 ]; then REPORT_WHY="the watchdog is disarmed"; return 1; fi
   # One capture, at the moment of typing: the state is up to a pass old.
   text="$(pane_tmux "$pane" capture-pane -p 2>/dev/null)" || { REPORT_WHY="parent pane $pane is gone"; return 1; }
-  if prompt_scan "$text"; then REPORT_WHY="parent $parent is at a prompt"; return 1; fi
+  if prompt_scan "$text" || menu_scan "$text"; then REPORT_WHY="parent $parent is at a prompt"; return 1; fi
   REPORT_TO="$pane"
   return 0
 }
@@ -6062,7 +6115,7 @@ report_nudge() {
     budget_gate "$prio" 0 || { NUDGE_WHY="${BG_HOLD_WHY:-held by the budget}"; return 1; }
   fi
   text="$(pane_tmux "$pane" capture-pane -p 2>/dev/null)" || { NUDGE_WHY="pane gone"; return 1; }
-  if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text"; then
+  if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text" || menu_scan "$text"; then
     NUDGE_WHY="no longer at its prompt"; return 1
   fi
   msg="$NUDGE_MSG"
@@ -6109,7 +6162,7 @@ done_pass() {
         budget_gate "$prio" 0 || continue
       fi
       text="$(pane_tmux "$pane" capture-pane -p 2>/dev/null)" || continue
-      if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text"; then continue; fi
+      if grep -q "esc to interrupt" <<<"$text" || prompt_scan "$text" || menu_scan "$text"; then continue; fi
       text="[muxtopus] A background run of yours finished $(dur_hm "$age") ago and this window has been idle since, so its notification looks lost: $(head -c 500 "$m" | tr '\n\t' '  '). Read its output, then continue from your handover's next step."
       report_type "$pane" "$text" || continue
       mv -f "$m" "$m.nudged"
@@ -6244,7 +6297,7 @@ lost_pass() {
     [ -f "$HANDOVERS/done/STATUS-$slug.md" ] && [ ! -f "$HANDOVERS/STATUS-$slug.md" ] && continue
     pane="$(lane_pane_of "$slug")" || continue
     st="${RP_STATE[$pane]}"
-    case "$st" in waiting|limited|due|queued|resume-due|paused) continue ;; esac
+    case "$st" in waiting|asking|limited|due|queued|resume-due|paused) continue ;; esac
     [ "${RP_OPT[$pane]-0}" = 1 ] && continue
     [[ ",${RP_TAGS[$pane]-}," == *",asking,"* ]] && continue
     if [ "$BUDGET" = on ]; then
@@ -6253,6 +6306,7 @@ lost_pass() {
     fi
     text="$(pane_tmux "$pane" capture-pane -p 2>/dev/null)" || continue
     prompt_scan "$text" && continue
+    menu_scan "$text" && continue
     case "$cause" in
       low-memory*) rest="(low-memory reaper)" ;;
       *) rest="(its process is gone and it wrote no result: the low-memory reaper, a reboot or a kill)" ;;
@@ -6446,6 +6500,65 @@ report_pass() {
   : > "$REPORTS.tmp"
   for key in "${!keep[@]}"; do printf '%s\t%s\n' "$key" "${keep[$key]}" >> "$REPORTS.tmp"; done
   mv "$REPORTS.tmp" "$REPORTS"
+  return 0
+}
+
+# ------------------------------------------------- questions nobody answers
+# asking.tsv: pane, sid, sha, first seen, told at, phoned at, window, the
+# question's first line. A row lives exactly as long as the menu does, so one
+# question is told once and the next one is new.
+ASKING="$STATE_DIR/asking.tsv"
+declare -A MENU_PANE=()
+ASK_ROWS=""
+ask_since() {
+  awk -F'\t' -v p="$1" -v s="$2" '$1==p && $3==s {print $4; exit}' "$ASKING" 2>/dev/null
+}
+
+# Tell whoever orchestrates the lane in pane $1: this machine's configured
+# orchestrator window (mux-send), else the lane's parent window. 0 and
+# TOLD_WHO on success.
+ask_tell() {
+  local name="$1" msg="$2" enabled="$3" parent
+  TOLD_WHO=""
+  [ "$enabled" = 1 ] && [ "$REPORT" = on ] || return 1
+  if "$WD_SRC/mux-send" orchestrator "$msg" >/dev/null 2>&1; then TOLD_WHO="the orchestrator window"; return 0; fi
+  parent="$(report_parent_of "$name")"
+  report_target "$parent" "$enabled" && report_type "$REPORT_TO" "$msg" || return 1
+  TOLD_WHO="its parent $parent"
+  return 0
+}
+
+ask_pass() {
+  local now="$1" enabled="$2" pane sid sha since name q old told phoned age lane where msg tmp
+  [ "$DRY" != 1 ] || return 0
+  [ -n "$ASK_ROWS" ] || { rm -f "$ASKING"; return 0; }
+  report_load
+  tmp="$ASKING.tmp"; : > "$tmp"
+  while IFS=$'\t' read -r pane sid sha since name q; do
+    [ -n "$pane" ] || continue
+    old="$(awk -F'\t' -v p="$pane" -v s="$sha" '$1==p && $3==s {print $5 "\t" $6; exit}' "$ASKING" 2>/dev/null)"
+    told="${old%%$'\t'*}"; phoned="${old#*$'\t'}"
+    [ -n "$told" ] || told=-
+    [ -n "$phoned" ] || phoned=-
+    age=$(( now - since ))
+    lane="$(lane_slug_of "$name")"; [ -n "$lane" ] && [ "$lane" != - ] || lane="$name"
+    if [ "$told" = - ] && [ "$ASK_MIN" -gt 0 ] && [ "$age" -ge $(( ASK_MIN * 60 )) ]; then
+      where="$(report_where "$pane")"
+      msg="[muxtopus] watchdog, a machine report: lane $lane${where:+ ($where)} has sat $(dur_hm "$age") at a question nobody has answered: \"${q:0:200}\". Answer it in that window, or tell the owner."
+      if ask_tell "$name" "$msg" "$enabled"; then
+        told="$now"
+        log "asking: told $TOLD_WHO that $lane has waited $(dur_hm "$age"): ${q:0:200}"
+      fi
+    fi
+    if [ "$phoned" = - ] && [ "$ASK_PHONE_MIN" -gt 0 ] && [ "$age" -ge $(( ASK_PHONE_MIN * 60 )) ] \
+       && [ "$NOTIFY_READY" = 1 ]; then
+      notify_send "" "" "still asking: $lane" "unanswered for $(dur_hm "$age"): ${q:0:200}"
+      phoned="$now"
+      log "asking: told the phone that $lane has waited $(dur_hm "$age")"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pane" "$sid" "$sha" "$since" "$told" "$phoned" "$name" "$q" >> "$tmp"
+  done <<<"$ASK_ROWS"
+  mv "$tmp" "$ASKING"
   return 0
 }
 
@@ -6928,12 +7041,14 @@ pass() {
 
   local f pid sid pane paneid ver st kind cwd tr ctx name text reset epoch state acted
   local spent rd resumed model optout idle jobid cwd turn_at said wound moptout
+  local menu prev_state
   local prev lane stranded pprev since hkey limkind tags
   # Rebuilt lazily, once per pass at most, by the stranded test below.
   SCHED_NAMED=""; SCHED_UNDER=""
   SNAP_SID=(); SNAP_PID=(); SNAP_CWD=()
   BUDGET_Q=()
   TAG_WAIT=()
+  ASK_ROWS=""; MENU_PANE=()
   proc_scan
   tag_prio_map
   notify_begin
@@ -7049,6 +7164,11 @@ pass() {
       fi
     fi
 
+    # A QUESTION MENU (menu_scan): never `idle`, never stranded or stalled,
+    # and never typed into -- an Enter would answer it.
+    menu=0
+    [ "$state" = idle ] && [ -n "$paneid" ] && menu_scan "$text" && menu=1
+
     # WHAT ITS PROCESS TREE IS DOING (window_tags): the tags, and whether a
     # tool shell the turn started is still running.
     window_tags "$pid" "$([ "$state" = working ] && echo 1)"
@@ -7148,7 +7268,7 @@ pass() {
       if [ -n "$hkey" ] && [ "$now" -ge $(( hkey + GRACE )) ] \
          && ! prompted_near "$sid" "$hkey" \
          && wound_lane_open "$name" \
-         && ! prompt_scan "$text"; then
+         && ! prompt_scan "$text" && [ "$menu" = 0 ]; then
         state=resume-due
         if [ "$optout" = 1 ]; then
           acted="opted-out"
@@ -7198,13 +7318,23 @@ pass() {
     # and this week showed what four of them cost.
     prev="$(awk -F'\t' -v s="$sid" '$1==s{v=$6} END{print v}' "$STATUS" 2>/dev/null)"
 
+    prev_state="$(awk -F'\t' -v s="$sid" '$1==s{v=$6} END{print v}' "$STATUS" 2>/dev/null)"
     # WAITING: AN IDLE PANE THAT IS REALLY A QUESTION. The pane text is the
     # capture taken above, so this costs no tmux fork, and nothing at all for
     # a pane with no numbered option on screen. Seen on TWO consecutive passes
     # with the same prompt, so a dialog that flashes past is not news. Decided
     # before the stranded test: a lane at a prompt is not stranded, it is
     # asking. Like stranded, a fact shown to a human and never a trigger.
-    if [ "$state" = idle ] && [ -n "$paneid" ] && prompt_scan "$text"; then
+    if [ "$menu" = 1 ] && [ "$state" = idle ]; then
+      # `waiting` while it is young, `asking` from WATCHDOG_ASK_MIN; who is
+      # told, and when, is ask_pass's.
+      since="$(ask_since "$paneid" "$MENU_SHA")"; since="${since:-$now}"
+      state=waiting
+      [ "$ASK_MIN" -gt 0 ] && [ $(( now - since )) -ge $(( ASK_MIN * 60 )) ] && state=asking
+      MENU_PANE[$paneid]=1
+      ASK_ROWS+="$paneid"$'\t'"$sid"$'\t'"$MENU_SHA"$'\t'"$since"$'\t'"$name"$'\t'"$MENU_Q"$'\n'
+      [ "$state" = "$prev_state" ] || log "$state: $name (pane $paneid) at a question menu: $MENU_Q"
+    elif [ "$state" = idle ] && [ -n "$paneid" ] && prompt_scan "$text"; then
       pprev="${NOTIFY_PROMPT_PREV[$paneid]-}"; since="$now"
       if [ -n "$pprev" ] && [ "${pprev%%$'\t'*}" = "$PROMPT_SHA" ]; then
         since="${pprev#*$'\t'}"; state=waiting
@@ -7389,6 +7519,7 @@ pass() {
   # the report can say what stopped it.
   lost_pass "$now" "$enabled"
   report_pass "$now" "$enabled"
+  ask_pass "$now" "$enabled"
   done_pass "$now" "$enabled"
   check_update "$now"
   notify_end
