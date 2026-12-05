@@ -446,11 +446,19 @@ run_logged() {
   # chose, but with a message that says what to do and a WARN row that names
   # the reason. E2E_ALLOW_LOCAL=1 allows one run (a timing run, or the host
   # being down on purpose); E2E_WSL_HOST=0|1 overrides the detection (tests).
+  # --exclusive IS NEVER REFUSED: the PC's required pc-battery check runs under
+  # `e2e-slot --exclusive --wait 7200 --` (its systemd unit) for a frame-rate
+  # measure that has to be local, so refusing it would turn every core PR red.
+  # It gets a WARN row only, so it stays visible in the log.
   if [ "$kind" = local ] && [ -n "$RSPEC$PSPEC" ] && [ "${E2E_ALLOW_LOCAL:-}" != 1 ] \
      && { [ "${E2E_WSL_HOST:-}" = 1 ] || { [ -z "${E2E_WSL_HOST:-}" ] && grep -qi microsoft /proc/version 2>/dev/null; }; }; then
+    if [ "$EXCL" = 1 ]; then
+      warn_log "exclusive run on the local WSL slots (software GL) with a GPU host configured (${RSPEC:-$PSPEC}): allowed, logged"
+    else
     warn_log "local slot refused: this is a WSL guest with a GPU host configured (${RSPEC:-$PSPEC}); set E2E_ALLOW_LOCAL=1 to run on software GL anyway"
     echo "e2e-slot: REFUSED: slot ${E2E_SLOT:-?} is a local WSL slot (software GL) and a GPU host is configured. Wait for a remote/pc slot (--wait), or E2E_ALLOW_LOCAL=1 for this one run." >&2
     return 76
+    fi
   fi
   if [ "$kind" != local ]; then gpu="${REMOTE_GPU:-keep}+$([ -n "$GPU_ALL" ] && echo all || echo std)"; fi
   for k in "${!DOWN_UNTIL[@]}"; do

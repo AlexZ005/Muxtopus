@@ -229,6 +229,10 @@ check "refused with 76 and says what to do" bash -c '[ "$1" = 76 ] && grep -q E2
 check "..a WARN row names it" grep -q 'local slot refused' "$RL"
 E2E_WSL_HOST=1 E2E_ALLOW_LOCAL=1 "$ES" --local -- true; check "E2E_ALLOW_LOCAL=1 lets one run through" [ $? = 0 ]
 E2E_WSL_HOST=0 "$ES" --local -- true; check "not a WSL guest: never refused" [ $? = 0 ]
+printf 'MUXTOPUS_E2E_SLOTS=2\nMUXTOPUS_E2E_REMOTE=192.0.2.9:9\n' > "$MUXTOPUS_CONFIG"
+: > "$RL"
+E2E_WSL_HOST=1 E2E_RUNS_FILE="$RL" "$ES" --exclusive -- true; check "--exclusive is never refused (pc-battery runs under it)" [ $? = 0 ]
+check "..but a WARN row keeps it visible" grep -q 'exclusive run on the local WSL' "$RL"
 printf 'MUXTOPUS_E2E_SLOTS=2\n' > "$MUXTOPUS_CONFIG"
 E2E_WSL_HOST=1 "$ES" --local -- true; check "WSL guest with no GPU host configured: local is fine" [ $? = 0 ]
 
