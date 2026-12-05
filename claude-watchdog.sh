@@ -4627,6 +4627,13 @@ sched_check_one() {
   fi
   kv "finish with" "handover.sh done $slug"
   sched_check_lane_env "$f" || rcout=1
+  # Only an entry still to run: a launched one ran somewhere.
+  case "$st" in
+    ''|pending)
+      if host_refuses_lanes "$(MEM_HELD=0 sched_host "$f")"; then
+        kv "" "-- host: CAN NEVER RUN: $HOST_WHY"; rcout=1
+      fi ;;
+  esac
 
   # WHERE THE WINDOW LANDS, resolved against the live session exactly as the
   # launcher resolves it -- by INDEX, because -t by name errors on duplicates
@@ -4854,7 +4861,9 @@ check_schedules() {
     # which is the more useful sentence; this one only replaces "due".
     # ANOTHER HOST: this machine's memory is not what holds it; that host's
     # lane count and whether it answers are.
-    if [ "$host" != local ]; then
+    if host_refuses_lanes "$host"; then
+      sched_note "$f" held "held: $HOST_WHY"; continue
+    elif [ "$host" != local ]; then
       host_capacity "$host" || { sched_note "$f" held "held: $HOST_WHY"; continue; }
     elif [ "$MEM_HELD" = 1 ]; then
       sched_note "$f" held "$MEM_WHY"; continue
@@ -6939,6 +6948,28 @@ sched_host() {
     *:held) if [ "${MEM_HELD:-0}" = 1 ]; then printf '%s' "${h%:held}"; else printf 'local'; fi ;;
     *) printf '%s' "$h" ;;
   esac
+}
+
+# A HOST THAT NEVER TAKES A LANE. MEASURED 2026-12-05: entries sat `held:
+# deck takes no lanes` with nothing said when they were written. A named host
+# takes lanes only with `lanes =` above 0 in hosts.conf; this machine takes
+# them unless its own [local] section says `lanes = 0`. 0 when HOST is such a
+# host, with HOST_WHY naming the ones that do take lanes.
+host_refuses_lanes() {
+  local h="$1" cap n valid=""
+  cap="$(mux_host_get "$h" lanes)"
+  if [ "$h" = local ]; then
+    [ "$cap" = 0 ] || return 1
+  else
+    case "$cap" in ''|*[!0-9]*|0) ;; *) return 1 ;; esac
+  fi
+  [ "$(mux_host_get local lanes)" = 0 ] || valid="local"
+  for n in $(mux_host_names); do
+    [ "$n" = local ] && continue
+    case "$(mux_host_get "$n" lanes)" in ''|*[!0-9]*|0) ;; *) valid+="${valid:+, }$n" ;; esac
+  done
+  HOST_WHY="$([ "$h" = local ] && printf 'this machine' || printf '%s' "$h") takes no lanes (lanes = in hosts.conf); hosts that do: ${valid:-none}"
+  return 0
 }
 
 # May HOST take one more lane now? 0, or 1 with HOST_WHY. Its lanes are the

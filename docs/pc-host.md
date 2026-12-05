@@ -58,7 +58,7 @@ lane_env = GH_CONFIG_DIR=~/.cache/lane-gh-empty
 lane_env_optout = pushes from this host
 ```
 
-- **`[local]` is this machine.** It is never reached by ssh and never counted as a lane host, whatever else it says. Its `lane_env` applies to the lanes this machine opens.
+- **`[local]` is this machine.** It is never reached by ssh and never counted as another host's lanes, whatever else it says; `lanes = 0` there means this machine opens none (below). Its `lane_env` applies to the lanes this machine opens.
 - **`[<host>]` is the lanes handed to that host.** The decision is made here, against the entry's body, and the pairs travel with the copy as a `lane-env:` header. The host's own watchdog applies them after its own `[local]` pairs (the later of a name wins), with `~` and `$HOME` expanded there. A host whose muxtopus is too old to apply them is not handed the entry at all: it stays pending here, held with a note saying to update muxtopus there.
 - **`lane_env`** is `NAME=value` pairs separated by spaces, one word each. A value may hold letters, digits and `_ . / : @ % + , = ~ -`. The only expansions are `~` at the start and `$HOME` or `${HOME}`, and nothing is ever run. `#` starts a comment, so a value cannot hold one. A refused pair is left out, logged, and makes `--check` fail. A pair is refused for an odd name, a character outside that set, another `$`, or a name the launcher sets itself (`CLAUDE_CONFIG_DIR`, `HOME`, `PATH`, `TMUX`, `TMUX_PANE`).
 - **`lane_env_optout`** is a literal phrase. An entry whose body has it **on a line of its own** (spaces around it aside) launches without the host's `lane_env`. The phrase inside a longer line does not count, so a brief that quotes the rule does not opt itself out.
@@ -208,6 +208,8 @@ lanes = 4                   # how many lanes it may run at once
 MUXTOPUS_LANE_HOST=pc        # every new lane on pc
 MUXTOPUS_LANE_HOST=pc:held   # on pc only while this machine's memory guard holds launches
 ```
+
+**A host that takes no lanes** — no `lanes =` above 0 for it, or not in `hosts.conf` at all — is refused when the entry is written: [`mux-lint`](orchestration.md) and `claude-watchdog.sh --check` say so and name the hosts that do take lanes, and a pending one reads `held` with the same sentence. A machine that only orchestrates says it takes none with `lanes = 0` in its own `[local]` section; `host: local`, or no `host:`, is then refused there too.
 
 **What happens when one is due.** This watchdog does what it always does (the time, `after:`, the budget), except that this machine's memory guard does not hold an entry for another host. That host's `lanes` and whether it answers do. Then it **hands the entry over**. A copy goes into the host's schedules folder, due now, with this machine's slug pinned and without `host:` and `after:`, which were judged here. The templates folder goes with it. The host's watchdog is woken, and its own launcher opens the window with the same code, flags, identity, trust answer and footer as here. The entry here is marked `launched` with `host: pc`, and the tree gets the lane's row under its parent. An entry the far side fails to launch is marked `error` here.
 
