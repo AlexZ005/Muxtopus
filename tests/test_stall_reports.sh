@@ -39,6 +39,8 @@ printf '{"pid":%s,"sessionId":"sid-%s","cwd":"%s","version":"0","status":"idle",
 cd "\$2"
 case "\$3" in
   e2e)   bash -c "$SNAP; $REPO/e2e-slot -- sleep 600; :" & ;;
+  e2ew)  bash -c "$SNAP; $REPO/e2e-slot --wait 900 -- true; :" & ;;
+  bg)    bash -c "$SNAP; sleep 600; :" & ;;
   limit) printf "You've hit your session limit · resets %s\\\\n" "\$(date -d '-5 minutes' '+%-I:%M%P')" ;;
 esac
 printf '● ready\\\\n❯ \\\\n'
@@ -265,6 +267,23 @@ MUX_UPTIME="$SB/uptime" "$W" --once >/dev/null 2>&1  # six hours again: the same
 check "a holder missed for one pass is not reported again within the repeat" [ "$(heard orch | grep -c 'e2e slot held')" = "$n1" ]
 check "..its key is still in the ledger" grep -q '^e2e:' "$ST/reports"
 kill -- -"$ORPHAN" 2>/dev/null
+
+echo "== a lane idle behind a background shell, and an e2e-slot wait, past an hour"
+# slot still holds the only slot (E2E_SLOTS=1): bgw queues behind it.
+lane bgl bg; printf '# bgl\n' > "$HO/STATUS-bgl.md"; old_turn bgl 90
+lane bgw e2ew; printf '# bgw\n' > "$HO/STATUS-bgw.md"; old_turn bgw 5
+sleep 3; tree bgl orch; tree bgw orch
+pass
+check "bgl is background, not stalled: something runs" [ "$(state bgl)" = background ]
+check "idle 90 min behind a shell: orch is told" grep -qE 'bgidle bgl|background shell still running' <<<"$(heard orch | tail -3)"
+check "..naming the idle time" grep -q 'idle 1h.* at its prompt with a background shell still running' <<<"$(heard orch | tail -3)"
+check "a wait of seconds is not reported" bash -c "! grep -q 'waiting .* for an e2e slot' \"\$(echo '$HOME/heard-orch')\""
+MUX_UPTIME="$SB/uptime" "$W" --once >/dev/null 2>&1
+check "bgw waited about 6h: orch is told" bash -c "sleep 2; grep -qE 'waiting [56]h.* for an e2e slot' \"\$HOME/heard-orch\""
+check "..and the 5-minute-idle waiter is not a bgidle row" bash -c "! grep -q 'bgw.*background shell' '$HOME/heard-orch'"
+check "--health lists the idle lane (kind bgidle)" grep -q '^bgidle .*bgl' <<<"$("$W" --health 2>&1)"
+check "both knobs are config keys" bash -c "for k in WATCHDOG_REPORT_BG_MIN WATCHDOG_REPORT_E2EWAIT_MIN; do grep -q \"^\$k=\" '$REPO/profile.sh' || exit 1; done"
+tmux kill-window -t claude:bgl 2>/dev/null; tmux kill-window -t claude:bgw 2>/dev/null
 
 echo "== entries the memory guard has held past WATCHDOG_REPORT_MEM_MIN"
 printf 'MemTotal: 30408704 kB\nMemFree: 1048576 kB\nMemAvailable: 1048576 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' > "$SB/meminfo"

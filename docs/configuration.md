@@ -37,6 +37,8 @@ The same keys mean the same thing in all of them; the per-account files only nar
 | `WATCHDOG_REPORT` | `on` | [reports to the parent](watchdog.md#reports-to-the-parent): one line typed into the window that spawned a lane when the lane is stalled, stranded, finished, asking, stuck at a limit, holding an e2e slot or held by memory — the phone when no parent can hear it. `notify-only`: the phone only; `off`: nobody |
 | `WATCHDOG_REPORT_REPEAT_MIN` | `60` | minutes before a problem that still holds is reported again; a new one is reported at once |
 | `WATCHDOG_REPORT_E2E_MIN` | `300` | minutes an e2e slot may be held before the holding lane's parent is told; `0` never |
+| `WATCHDOG_REPORT_BG_MIN` | `60` | minutes a lane may sit idle at its prompt behind a still-running background shell before its parent is told; `0` never |
+| `WATCHDOG_REPORT_E2EWAIT_MIN` | `60` | minutes a lane may wait for an e2e slot before its parent is told; `0` never |
 | `WATCHDOG_REPORT_MEM_MIN` | `30` | minutes the memory guard may hold entries before the windows they would open under are told; `0` never |
 | `WATCHDOG_REPORT_UNIT_FAILS` | `4` | failed runs in a row of a systemd unit named in `hosts.conf` [`watch_units`](watchdog.md#failing-units) before it is reported; `0` never |
 | `WATCHDOG_REPORT_UNIT_PARENT` | *(empty)* | the window (its tree slug) a [failing unit](watchdog.md#failing-units) is reported to; empty: the phone |

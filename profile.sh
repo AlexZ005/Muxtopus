@@ -134,6 +134,8 @@ WATCHDOG_REPORT=on
 WATCHDOG_REPORT_REPEAT_MIN=60
 WATCHDOG_REPORT_E2E_MIN=300
 WATCHDOG_REPORT_MEM_MIN=30
+WATCHDOG_REPORT_BG_MIN=60
+WATCHDOG_REPORT_E2EWAIT_MIN=60
 WATCHDOG_REPORT_UNIT_FAILS=4
 WATCHDOG_REPORT_UNIT_PARENT=
 WATCHDOG_NUDGE_STALLED=off
@@ -455,6 +457,9 @@ mux_key_help() {
                             echo "tree), or the phone when there is none. notify-only: the phone only." ;;
     WATCHDOG_REPORT_REPEAT_MIN) echo "Minutes before a problem that is still true is reported again." ;;
     WATCHDOG_REPORT_E2E_MIN) echo "Minutes an e2e slot may be held before its lane's parent is told. 0: never." ;;
+    WATCHDOG_REPORT_BG_MIN) echo "Minutes a lane may sit idle at its prompt behind a still-running background"
+                            echo "shell before its parent is told. 0: never." ;;
+    WATCHDOG_REPORT_E2EWAIT_MIN) echo "Minutes a lane may wait for an e2e slot before its parent is told. 0: never." ;;
     WATCHDOG_REPORT_MEM_MIN) echo "Minutes the memory guard may hold entries before the windows they would"
                             echo "open under are told. 0: never." ;;
     WATCHDOG_REPORT_UNIT_FAILS) echo "Failed runs in a row of a unit hosts.conf names in watch_units before it"

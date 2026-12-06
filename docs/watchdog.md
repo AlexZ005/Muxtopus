@@ -183,6 +183,8 @@ Every state on this page is published, and the dashboard draws it — for a pers
 | `limit` | its reset passed more than `WATCHDOG_STALL_MIN` ago and it has not resumed — `due`, `queued` or `resume due` that long, or still at the banner after the continue message was typed | yes |
 | `finished` | the state is `done` and the window is still open | once |
 | `e2e` | an `e2e-slot` run has held a slot longer than `WATCHDOG_REPORT_E2E_MIN` (300 min). Timed from when the run's command started, not from when it began queueing | yes |
+| `bgidle` | a lane idle at its prompt longer than `WATCHDOG_REPORT_BG_MIN` (60 min) with a tool shell still running (state `background`, footer "1 shell"): not a stall, but not unlimited either | yes |
+| `e2ewait` | a lane has waited longer than `WATCHDOG_REPORT_E2EWAIT_MIN` (60 min) for an e2e slot (this host's lanes; not in `--health`) | yes |
 | `memory` | the [memory guard](#the-memory-guard) has held entries longer than `WATCHDOG_REPORT_MEM_MIN` (30 min); told to the window each held entry would open under | yes |
 | `unit` | a systemd unit named in `hosts.conf` `watch_units` has failed `WATCHDOG_REPORT_UNIT_FAILS` (4) runs in a row ([failing units](#failing-units)); told to `WATCHDOG_REPORT_UNIT_PARENT`, else the phone | yes |
 
