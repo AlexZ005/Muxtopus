@@ -138,6 +138,25 @@ out="$(E2E_PC=otherhome "$ES" -- bash -c "$show" 2>"$T/err")"
 check "a host whose HOME differs: local A" [ "${out%%|*}" = A ]
 out="$(E2E_PC=nosuch "$ES" -- bash -c "$show" 2>"$T/err")"
 check "a name hosts.conf does not have: said, local A" bash -c "[ '${out%%|*}' = A ] && grep -q \"pc host 'nosuch' has no ssh\" '$T/err'"
+
+echo "== --remote-only: a busy pc slot is waited for, never a local one"
+# Why: with every pc slot busy a run that must not render here took a local
+# slot, and the lane's own guard refused it (rc 97) -- a refused run, not a
+# wait. The slot is held with flock directly, as a sibling's pc run holds it.
+flock "$T/lock.pc-pc-1" sleep 4 & HP=$!; sleep 0.5
+s0=$SECONDS
+out="$(E2E_PC=pc:1 "$ES" --remote-only -- bash -c "$show" 2>"$T/err")"; rc=$?
+check "busy pc slot, A and B free: queued, then ran on pc (C)" bash -c '[ "$1" = 0 ] && [ "${2%%|*}" = C ] && [ "$(cut -d"|" -f2 <<<"$2")" = pc ]' _ "$rc" "$out"
+check "..after the holder let go" [ $((SECONDS - s0)) -ge 2 ]
+check "..saying so once: waiting for a pc slot (0 ahead)" [ "$(grep -c 'waiting for a pc slot (0 ahead' "$T/err")" = 1 ]
+wait "$HP"
+out="$(E2E_PC=dead "$ES" --remote-only --wait 3 -- bash -c "$show" 2>"$T/err")"; rc=$?
+check "a dead pc host: no local slot, rc 75 at --wait" bash -c '[ "$1" = 75 ] && [ -z "$2" ]' _ "$rc" "$out"
+check "..naming why" grep -q 'no pc slot came free in 3s' "$T/err"
+out="$(E2E_PC=otherhome "$ES" --remote-only -- bash -c "$show" 2>"$T/err")"; rc=$?
+check "the only pc host refuses the run (76): not run locally, rc 76" bash -c '[ "$1" = 76 ] && ! grep -q "^A|" <<<"$2"' _ "$rc" "$out"
+check "..said" grep -q 'every pc host refused this run' "$T/err"
+check "..no ticket left" bash -c '[ -z "$(ls -A "$1" 2>/dev/null)" ]' _ "$T/lock.queue"
 cd / || exit 1
 out="$("$ES" -- bash -c "$show" 2>"$T/err")"
 check "a run outside HOME: local A" [ "${out%%|*}" = A ]

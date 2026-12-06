@@ -21,6 +21,9 @@ HEALTH_PID=""
 trap '[ -n "$HEALTH_PID" ] && kill "$HEALTH_PID" 2>/dev/null; rm -rf "${T:?}"' EXIT
 export HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" MUXTOPUS_CONFIG="$T/home/.config/muxtopus/config"
 unset E2E_SLOTS E2E_REMOTE E2E_PREFER E2E_REMOTE_GPU E2E_GPU_ALL PW_GPU_ALL PW_REMOTE_GPU MUXTOPUS_E2E_GPU_ALL MUXTOPUS_E2E_SLOTS MUXTOPUS_E2E_REMOTE MUXTOPUS_E2E_PREFER MUXTOPUS_E2E_REMOTE_GPU NODE_OPTIONS MUXTOPUS_HOME MUXTOPUS_DIR CLAUDE_CONFIG_DIR
+# Run from a lane's pane, e2e-pause names the window ("paused by <lane>"),
+# not "owner", and the pause cases failed there while passing in CI.
+unset TMUX TMUX_PANE MUXTOPUS_SLUG E2E_LANE E2E_REMOTE_ONLY
 mkdir -p "$HOME/.config/muxtopus"; : > "$MUXTOPUS_CONFIG"
 export E2E_SLOT_LOCK="$T/lock"
 FAILS=0; PASSES=0
@@ -192,6 +195,53 @@ echo '{"ok":true,"cpu_pct":20,"threads":32}' > "$T/www/json"
 check "remote CPU 20 %: the remote slot (C)" [ "$("$ES" -- bash -c "$show" 2>/dev/null | cut -d'|' -f1)" = C ]
 echo '{"ok":true}' > "$T/www/json"
 check "a server that says nothing about load is taken (C)" [ "$("$ES" -- bash -c "$show" 2>/dev/null | cut -d'|' -f1)" = C ]
+
+echo "== --remote-only: a busy remote slot is waited for, never a local one"
+# Why: a lane that must not render here used to wrap its command in a guard
+# that refused a local slot, so a busy remote slot was a refused run (rc 97)
+# instead of a wait. The slot is held with flock directly, as a sibling's run
+# would hold it.
+printf 'MUXTOPUS_E2E_SLOTS=2\nMUXTOPUS_E2E_REMOTE=127.0.0.1:%s\n' "$HPORT" > "$MUXTOPUS_CONFIG"
+export E2E_PAUSE_FILE="$T/no-pause"; QD="$T/lock.queue"
+out="$(E2E_REMOTE= "$ES" --remote-only -- bash -c 'echo RAN' 2>"$T/err")"; rc=$?
+check "no remote or pc slot configured: refused at once, rc 2, nothing run" bash -c '[ "$1" = 2 ] && [ -z "$2" ] && grep -q "no remote or pc slot is configured" "$3"' _ "$rc" "$out" "$T/err"
+"$ES" --remote-only --local -- true 2>/dev/null; rc=$?
+check "--remote-only with --local: rc 2" [ "$rc" = 2 ]
+check "a free remote slot: taken (C), no waiting line" bash -c '[ "$("$1" --remote-only -- bash -c "echo \"\$E2E_SLOT|\$E2E_SLOT_REMOTE\"" 2>"$2")" = "C|127.0.0.1:$3" ] && ! grep -q waiting "$2"' _ "$ES" "$T/err" "$HPORT"
+flock "$T/lock.remote1" sleep 4 & HP=$!; sleep 0.5
+s0=$SECONDS
+out="$("$ES" --remote-only -- bash -c 'echo "$E2E_SLOT|$E2E_SLOT_REMOTE"' 2>"$T/err")"; rc=$?
+check "busy remote slot, A and B free: queued, then ran on C (rc 0)" bash -c '[ "$1" = 0 ] && [ "$2" = "C|127.0.0.1:$3" ]' _ "$rc" "$out" "$HPORT"
+check "..after the holder let go, not before" [ $((SECONDS - s0)) -ge 2 ]
+check "..one waiting line, naming the kind and the queue" bash -c '[ "$(grep -c "waiting for a remote slot (0 ahead; remote-only, never local" "$1")" = 1 ]' _ "$T/err"
+check "..and its ticket is gone" bash -c '[ -z "$(ls -A "$1" 2>/dev/null)" ]' _ "$QD"
+wait "$HP"
+flock "$T/lock.remote1" sleep 6 & HP=$!; sleep 0.5
+out="$(E2E_REMOTE_ONLY=1 "$ES" --wait 2 -- bash -c 'echo RAN' 2>"$T/err")"; rc=$?
+check "E2E_REMOTE_ONLY=1, still busy at --wait: rc 75, nothing run" bash -c '[ "$1" = 75 ] && [ -z "$2" ]' _ "$rc" "$out"
+check "..with a clear reason" grep -q "no remote slot came free in 2s (0 still ahead); remote-only, so not run locally" "$T/err"
+check "..and a WARN row in the run log" grep -q "WARN.*remote-only run timed out" "$RL"
+check "a run that allows local is unchanged: A at once" bash -c '[ "$("$1" -- bash -c "echo \$E2E_SLOT" 2>/dev/null)" = A ]' _ "$ES"
+wait "$HP"
+
+echo "== the queue is fair: a re-booking sibling does not take a waiter's slot"
+# Before the queue, a run that booked the moment the slot freed beat a
+# waiter asleep between polls, every time.
+: > "$T/order"
+flock "$T/lock.remote1" sleep 3 & HP=$!; sleep 0.3
+"$ES" --remote-only -- bash -c 'echo "W1 $E2E_SLOT" >> "$1"; sleep 1' _ "$T/order" 2>"$T/w1.err" & W1=$!; sleep 0.5
+"$ES" --remote-only -- bash -c 'echo "W2 $E2E_SLOT" >> "$1"' _ "$T/order" 2>"$T/w2.err" & W2=$!; sleep 0.5
+check "a second waiter sees one ahead" grep -q "waiting for a remote slot (1 ahead" "$T/w2.err"
+# The sibling: books again as soon as its last run ends, preferring remote.
+( end=$((SECONDS + 5)); while [ $SECONDS -lt $end ]; do "$ES" -- bash -c 'echo "S $E2E_SLOT" >> "$1"; sleep 0.2' _ "$T/order" 2>/dev/null; done ) & SB=$!
+wait "$HP" "$W1" "$W2" "$SB"
+check "the first waiter ran on C before the second" [ "$(grep '^W' "$T/order" | paste -sd, -)" = "W1 C,W2 C" ]
+check "..and while they waited the sibling only ever got local slots" bash -c '! awk "/^W2/{exit} /^S C/{f=1} END{exit !f}" "$1"' _ "$T/order"
+check "..no ticket left behind" bash -c '[ -z "$(ls -A "$1" 2>/dev/null)" ]' _ "$QD"
+mkdir -p "$QD"; printf '999999999\nnot a start time\n%s\n' "$T/lock.remote1" > "$QD/1000000000000000-999999999"
+check "a dead waiter's ticket does not hold the slot: C" [ "$("$ES" -- bash -c 'echo $E2E_SLOT' 2>/dev/null)" = C ]
+check "..and is cleared" [ ! -e "$QD/1000000000000000-999999999" ]
+unset E2E_PAUSE_FILE
 
 echo "== the run log: one line per run, WARN lines for a fall-back"
 RL="$T/runs.tsv"; export E2E_RUNS_FILE="$RL"; : > "$RL"
