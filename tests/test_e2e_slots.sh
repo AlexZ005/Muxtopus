@@ -136,6 +136,7 @@ check "status with no flag: not paused, rc 1" bash -c '! "$1" status >/dev/null'
 "$EP" on --for 1h >/dev/null
 check "status says who and until when" bash -c '"$1" status | grep -q "^4090 paused by owner until [0-9][0-9]:[0-9][0-9]$"' _ "$EP"
 check "status --json is paused:true" bash -c '"$1" status --json | grep -q "\"paused\":true"' _ "$EP"
+check "status --json top-level by is the name only (no state column)" bash -c '"$1" status --json | grep -q "\"paused\":true,\"by\":\"owner\","' _ "$EP"
 out="$("$ES" -- bash -c "$show" 2>/dev/null)"
 check "paused: the run takes a LOCAL slot (A), not the remote one" [ "${out%%|*}" = A ] && [ -z "$(cut -d'|' -f2 <<<"$out")" ]
 check "..a WARN line in the run log names the pause" bash -c 'grep -P "\tWARN\t" "$1" | grep -q "4090 paused by owner until"' _ "$RL"

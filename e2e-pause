@@ -125,7 +125,7 @@ case "$cmd" in
     if [ "$json" = 1 ]; then
       if [ ${#rows[@]} = 0 ]; then echo '{"paused":false}'; exit 1; fi
       f="${rows[0]}"
-      printf '{"paused":true,"by":"%s","until":%s,"stop":%s,"hosts":[' "${f#*|*|}" "$(cut -d'|' -f2 <<<"$f")" "${s:-0}"
+      printf '{"paused":true,"by":"%s","until":%s,"stop":%s,"hosts":[' "$(cut -d"|" -f3 <<<"$f")" "$(cut -d'|' -f2 <<<"$f")" "${s:-0}"
       sep=; for r in "${rows[@]}"; do IFS='|' read -r rh ru rb _ <<<"$r"; printf '%s{"host":"%s","by":"%s","until":%s}' "$sep" "$rh" "$rb" "$ru"; sep=,; done
       echo ']}'; exit 0
     fi
