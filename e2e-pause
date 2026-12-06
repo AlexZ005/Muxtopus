@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # e2e-pause -- the owner's "Pause 4090 tests" switch, for muxtopus's side.
 #
-#   e2e-pause on [--for 1h|3h|90m|until-resume | --until EPOCH] [--by owner|gaming] [--stop]
+#   e2e-pause on [--for 1h|3h|90m|until-resume | --until EPOCH] [--by owner|gaming|<lane slug>] [--stop]
 #   e2e-pause off          resume now
 #   e2e-pause stop         end the runs that are going on a remote/pc slot now
-#   e2e-pause status [--json]
+#   e2e-pause status [--json]   this machine's flag and each pc host's, by host
 #
 # WHAT IT DOES. It writes ONE flag file, $E2E_PAUSE_FILE (default
 # ~/.local/state/muxtopus/e2e-4090-pause), three key=value lines:
 #   until=<epoch seconds, 0 = until the owner resumes>
-#   by=owner|gaming
+#   by=owner|gaming|<lane slug>
 #   stop=<epoch seconds of the last "stop running now", 0 = never>
 # While it is in force e2e-slot hands out NO remote slot and no pc slot (the
 # GPU PC runs nothing of ours); a run that would have taken one waits for a
@@ -18,6 +18,11 @@
 # At `until` the file is removed by whoever looks first, and a WARN line says
 # so in e2e-runs.tsv. Anything can write the file by hand; it is the interface
 # (CrabOps' switch and the PC's gaming detector write the same three lines).
+#
+# WHO PAUSED. `on` without --by names the caller: a lane (MUXTOPUS_SLUG set,
+# or a tmux window that has a handover STATUS file) writes by=<its slug>, so
+# a lane's pause is never read as the owner's; only a shell that is not a
+# lane writes by=owner. `on` prints the by= it used.
 #
 # PC HOSTS. With MUXTOPUS_E2E_PC set, `on`/`off`/`stop` also copy the file to
 # each pc host over ssh (best effort, never fatal), because e2e-slot on that
@@ -51,11 +56,34 @@ sync_pcs() { # $1 = "put" | "rm"
     fi
   done
 }
+default_by() { # the lane slug when run by a lane, else owner
+  local s="${MUXTOPUS_SLUG:-}" w hd
+  if [ -z "$s" ] && [ -n "${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
+    w="$(tmux display-message -p -t "$TMUX_PANE" '#{window_name}' 2>/dev/null | sed -E 's/^[^A-Za-z0-9]+//')"
+    hd="${MUX_HANDOVERS:-$HOME/.code/handovers}"
+    [ -n "$w" ] && [ -f "$hd/STATUS-$w.md" ] && s="$w"
+  fi
+  s="$(printf '%s' "$s" | tr -c 'A-Za-z0-9._-' '-')"
+  printf '%s' "${s:-owner}"; }
+pc_hosts() { local PCS="${E2E_PC-}"
+  [ "${E2E_PC+set}" = set ] || PCS="$( . "$HERE/profile.sh" >/dev/null 2>&1; printf '%s' "${MUXTOPUS_E2E_PC:-}")"
+  [ -n "$PCS" ] && [ "$PCS" != - ] || return 0
+  local p; for p in ${PCS//,/ }; do echo "${p%%:*}"; done | sort -u; }
+# one host's flag: prints "until by" or nothing (not paused); rc 3 = unreachable
+remote_flag() { local h="$1" out u b now
+  [ -r "$HERE/lib/hosts.sh" ] || return 3
+  . "$HERE/lib/hosts.sh"; mux_host_ssh "$h" 2>/dev/null || return 3
+  out="$(timeout 20 "${MUX_HOST_SSH[@]}" 'cat ~/.local/state/muxtopus/e2e-4090-pause 2>/dev/null; true' 2>/dev/null)" || return 3
+  u="$(printf '%s\n' "$out" | sed -n 's/^until=//p' | head -1)"; b="$(printf '%s\n' "$out" | sed -n 's/^by=//p' | head -1)"
+  now="$(date +%s)"; [ -n "$u" ] || return 0
+  case "$u" in *[!0-9]*) return 0 ;; esac
+  [ "$u" = 0 ] || [ "$u" -gt "$now" ] || return 0
+  printf '%s %s\n' "$u" "${b:-owner}"; }
 write() { mkdir -p "$(dirname "$F")"; printf 'until=%s\nby=%s\nstop=%s\n' "$1" "$2" "$3" > "$F.$$" && mv -f "$F.$$" "$F"; }
 cmd="${1:-status}"; [ $# -gt 0 ] && shift
 case "$cmd" in
   on)
-    d=0; by=owner; st=0; abs=
+    d=0; by=; st=0; abs=
     while [ $# -gt 0 ]; do case "$1" in
       --for) d="$(dur "${2:-}")" || { echo "e2e-pause: --for wants 1h, 90m or until-resume" >&2; exit 2; }; shift 2 ;;
       --until) case "${2:-}" in ''|*[!0-9]*) echo "e2e-pause: --until takes epoch seconds" >&2; exit 2 ;; esac
@@ -63,11 +91,13 @@ case "$cmd" in
       --by) by="$2"; shift 2 ;;
       --stop) st="$(date +%s)"; shift ;;
       *) echo "e2e-pause: unknown option $1" >&2; exit 2 ;; esac; done
-    case "$by" in owner|gaming) ;; *) echo "e2e-pause: --by owner|gaming" >&2; exit 2 ;; esac
+    [ -n "$by" ] || by="$(default_by)"
+    case "$by" in ''|*[!A-Za-z0-9._-]*) echo "e2e-pause: --by owner, gaming or a lane slug (letters, digits, . _ -)" >&2; exit 2 ;; esac
     now="$(date +%s)"; [ "$st" != 0 ] || st="$(get stop || true)"; st="${st:-0}"
     until=0; [ "$d" != 0 ] && until=$((now + d)); [ -n "$abs" ] && until="$abs"
     write "$until" "$by" "$st"
     warn "4090 paused by $by $([ "$until" = 0 ] && echo 'until the owner resumes' || echo "until $(hhmm "$until")")"
+    echo "e2e-pause: paused by $by"
     sync_pcs put ;;
   off)
     if [ -e "$F" ]; then rm -f "$F"; warn "4090 resumed (pause ended by hand)"; fi
@@ -79,13 +109,30 @@ case "$cmd" in
     write "$u" "${b:-owner}" "$now"
     warn "4090: stop running now asked"; sync_pcs put ;;
   status)
-    u="$(get until)"; b="$(get by)"; s="$(get stop)"; now="$(date +%s)"
+    json=0; [ "${1:-}" = --json ] && json=1
+    me="$(hostname -s 2>/dev/null || uname -n)"; now="$(date +%s)"
+    u="$(get until)"; b="$(get by)"; s="$(get stop)"
+    rows=()  # host|until|by|state
     if [ -z "$u" ] || { [ "$u" != 0 ] && [ "$u" -le "$now" ]; }; then
       [ -n "$u" ] && { rm -f "$F"; warn "4090 resumed (pause ran out)"; }
-      [ "${1:-}" = --json ] && echo '{"paused":false}' || echo "4090 not paused"; exit 1
+    else rows+=("$me|$u|${b:-owner}|ok"); fi
+    unreach=()
+    for h in $(pc_hosts); do
+      r="$(remote_flag "$h")"; rc=$?
+      if [ $rc = 3 ]; then unreach+=("$h")
+      elif [ -n "$r" ]; then rows+=("$h|${r% *}|${r#* }|ok"); fi
+    done
+    if [ "$json" = 1 ]; then
+      if [ ${#rows[@]} = 0 ]; then echo '{"paused":false}'; exit 1; fi
+      f="${rows[0]}"
+      printf '{"paused":true,"by":"%s","until":%s,"stop":%s,"hosts":[' "${f#*|*|}" "$(cut -d'|' -f2 <<<"$f")" "${s:-0}"
+      sep=; for r in "${rows[@]}"; do IFS='|' read -r rh ru rb _ <<<"$r"; printf '%s{"host":"%s","by":"%s","until":%s}' "$sep" "$rh" "$rb" "$ru"; sep=,; done
+      echo ']}'; exit 0
     fi
-    if [ "${1:-}" = --json ]; then printf '{"paused":true,"by":"%s","until":%s,"stop":%s}\n' "$b" "$u" "${s:-0}"
-    else echo "4090 paused by $b $([ "$u" = 0 ] && echo 'until the owner resumes' || echo "until $(hhmm "$u")")"; fi ;;
+    if [ ${#rows[@]} = 0 ]; then echo "4090 not paused"; for h in "${unreach[@]:-}"; do [ -n "$h" ] && echo "  $h: not reachable, its flag is unknown"; done; exit 1; fi
+    for r in "${rows[@]}"; do IFS='|' read -r rh ru rb _ <<<"$r"
+      echo "4090 paused by $rb $([ "$ru" = 0 ] && echo 'until the owner resumes' || echo "until $(hhmm "$ru")")$([ ${#rows[@]} -gt 1 ] || [ "$rh" != "$me" ] && echo " (on $rh)")"; done
+    for h in "${unreach[@]:-}"; do [ -n "$h" ] && echo "  $h: not reachable, its flag is unknown"; done ;;
   -h|--help) sed -n '2,/^set -uo/{/^#/s/^# \{0,1\}//p}' "$0" ;;
   *) echo "usage: e2e-pause on|off|stop|status" >&2; exit 2 ;;
 esac

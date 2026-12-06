@@ -149,6 +149,25 @@ check "..and a WARN says the pause ran out" grep -q "4090 resumed (pause ran out
 "$EP" on --for until-resume --by gaming >/dev/null
 check "until-resume gaming: status names it" bash -c '"$1" status | grep -q "paused by gaming until the owner resumes"' _ "$EP"
 "$EP" off
+echo "-- who paused: a lane writes its slug, an owner shell writes owner"
+check "no slug, no lane window: by=owner, and it says so" bash -c 'env -u MUXTOPUS_SLUG -u TMUX_PANE "$1" on --for 1h | grep -q "paused by owner$" && grep -q "^by=owner$" "$E2E_PAUSE_FILE"' _ "$EP"
+"$EP" off
+check "MUXTOPUS_SLUG=e2e-lane: by=e2e-lane, printed" bash -c 'MUXTOPUS_SLUG=e2e-lane "$1" on --for 3h | grep -q "paused by e2e-lane$" && grep -q "^by=e2e-lane$" "$E2E_PAUSE_FILE"' _ "$EP"
+check "..status names the lane, not the owner" bash -c '"$1" status | grep -q "paused by e2e-lane until"' _ "$EP"
+"$EP" off
+check "an explicit --by beats the slug" bash -c 'MUXTOPUS_SLUG=e2e-lane "$1" on --by gaming >/dev/null && grep -q "^by=gaming$" "$E2E_PAUSE_FILE"' _ "$EP"
+"$EP" off
+check "a bad --by is refused" bash -c '! "$1" on --by "a b" 2>/dev/null' _ "$EP"
+echo "-- status reads each pc host's flag"
+mkdir -p "$T/fakebin" "$T/pchome/.local/state/muxtopus"
+printf '#!/bin/bash\nHOME="%s" exec bash -c "${@: -1}"\n' "$T/pchome" > "$T/fakebin/ssh"; chmod +x "$T/fakebin/ssh"
+printf '[gpubox]\nssh = lanes@192.0.2.10\n' > "$T/hosts.conf"
+printf 'until=0\nby=some-lane\nstop=0\n' > "$T/pchome/.local/state/muxtopus/e2e-4090-pause"
+check "local not paused, pc host paused: status names host, who, until" bash -c 'PATH="$1/fakebin:$PATH" MUXTOPUS_HOSTS="$1/hosts.conf" E2E_PC=gpubox "$2" status | grep -q "^4090 paused by some-lane until the owner resumes (on gpubox)$"' _ "$T" "$EP"
+check "..and --json lists the host" bash -c 'PATH="$1/fakebin:$PATH" MUXTOPUS_HOSTS="$1/hosts.conf" E2E_PC=gpubox "$2" status --json | grep -q "\"host\":\"gpubox\",\"by\":\"some-lane\""' _ "$T" "$EP"
+rm -f "$T/pchome/.local/state/muxtopus/e2e-4090-pause"
+check "pc host not paused either: not paused, rc 1" bash -c '! PATH="$1/fakebin:$PATH" MUXTOPUS_HOSTS="$1/hosts.conf" E2E_PC=gpubox "$2" status >/dev/null' _ "$T" "$EP"
+check "unreachable host is named, not hidden" bash -c 'PATH="$1/fakebin:$PATH" MUXTOPUS_HOSTS="$1/hosts.conf" E2E_PC=nohost "$2" status | grep -q "nohost: not reachable"; true' _ "$T" "$EP"
 echo "-- a running remote run ends cleanly on stop-now; a pause alone leaves it"
 "$ES" -- bash -c 'exec sleep 30' >/dev/null 2>&1 & RP=$!
 sleep 1.5; "$EP" on --for 1h >/dev/null; sleep 4
