@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # e2e-slot -- run an e2e command in one of N machine-wide Playwright slots.
 #
-#   e2e-slot [--exclusive] [--local] [--pc-first SECS] [--wait SECS] [--dev <dir> <port>] -- <command...>
+#   e2e-slot [--exclusive] [--local | --remote-only] [--pc-first SECS] [--wait SECS] [--dev <dir> <port>] -- <command...>
 #
 # HOW MANY: MUXTOPUS_E2E_SLOTS (default 2; Settings ▸ Budget ▸ on the
 # dashboard, or the config file), and E2E_SLOTS in the environment beats it
@@ -71,6 +71,30 @@
 # the wait at once -- waiting SECS for a sleeping machine is the wrong trade.
 # --local and --exclusive ignore it.
 #
+# --remote-only (E2E_REMOTE_ONLY=1 for a wrapper that cannot add a flag)
+# takes a remote or pc slot or nothing: with every one of them busy it
+# QUEUES, prints one "waiting for a pc slot (n ahead)" line, and runs when
+# its turn comes; after --wait it exits 75 saying no such slot came free --
+# never a local slot. Why: lanes that must not render on this machine
+# wrapped their command in a guard that refused a local slot (rc 97,
+# "LOCAL-SLOT-REFUSED"), so a busy pc became a refused run instead of a
+# wait (MEASURED on 2026-12-06: one lane lost its runs this way; a run log
+# read the day before held 91 such "local" rows, none of which ran a browser).
+# With no remote or pc slot configured at all it refuses at once (exit 2).
+# It cannot be combined with --local or --exclusive.
+#
+# THE QUEUE IS FAIR. Slots are taken with flock -n on a poll, which is not
+# FIFO: a sibling that finishes a suite and books its next one at once beats
+# a waiter that is asleep between polls, every time -- a queued run could
+# wait its whole --wait out behind a chain that keeps re-booking. So a
+# remote-only waiter leaves a ticket in <lock>.queue/ (its pid, its start
+# time and the slots it can use) and a slot listed in an older live ticket
+# is not taken by anyone else: not by a later remote-only run, and not by a
+# run that allows local either -- that one takes a local slot as it always
+# could. With no ticket waiting nothing changes for it. A ticket whose
+# process is gone (same pid, other start time: reused) is cleared by the
+# next reader; a waiter that a pc host refused (exit 76) keeps its place.
+#
 # --dev <dir> <port> starts that folder's dev server with `lane-dev` once the
 # slot is held, runs the command, and stops the server afterwards -- unless it
 # was already running before, in which case it is left as it was (its own idle
@@ -103,7 +127,7 @@
 # its .b). It was written for one project's lanes, and those lanes and their
 # scripts already name these paths.
 set -uo pipefail
-EXCL=0; LOCAL=0; WAIT=5400; DEV_DIR=""; DEV_PORT=""; PCFIRST=0
+EXCL=0; LOCAL=0; RONLY=0; WAIT=5400; DEV_DIR=""; DEV_PORT=""; PCFIRST=0
 while [ $# -gt 0 ]; do
   case "$1" in
     # The header above IS the help. Without this, `e2e-slot --help` took a
@@ -111,6 +135,7 @@ while [ $# -gt 0 ]; do
     -h|--help) sed -n '2,/^set -uo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
     --exclusive) EXCL=1; LOCAL=1; shift ;;
     --local) LOCAL=1; shift ;;
+    --remote-only) RONLY=1; shift ;;
     --wait) WAIT="$2"; shift 2 ;;
     --pc-first) PCFIRST="${2:-}"; shift 2
                 case "$PCFIRST" in ''|*[!0-9]*) echo "e2e-slot: --pc-first takes seconds" >&2; exit 2 ;; esac ;;
@@ -120,7 +145,11 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -gt 0 ] || { echo "usage: e2e-slot [--exclusive] [--local] [--pc-first S] [--wait S] [--dev DIR PORT] -- cmd" >&2; exit 2; }
+case "${E2E_REMOTE_ONLY:-}" in 1|on|yes|true) RONLY=1 ;; esac
+if [ "$RONLY" = 1 ] && [ "$LOCAL" = 1 ]; then
+  echo "e2e-slot: --remote-only cannot be combined with --local or --exclusive" >&2; exit 2
+fi
+[ $# -gt 0 ] || { echo "usage: e2e-slot [--exclusive] [--local | --remote-only] [--pc-first S] [--wait S] [--dev DIR PORT] -- cmd" >&2; exit 2; }
 HERE="$(dirname "$(readlink -f "$0")")"
 
 # THE RUN LOG (see RUN LOG above). Never fatal: a log that cannot be written
@@ -165,7 +194,13 @@ pause_text() { printf '4090 paused by %s %s' "${PAUSE_BY:-owner}" "$([ "$PAUSE_U
 # A run on a remote or pc slot is ended (TERM) when the flag's stop= is newer
 # than its start: the owner's "stop running now". $1 = pid, $2 = start epoch.
 stop_watch() {
-  local pid="$1" t0="$2" st
+  local pid="$1" t0="$2" st fd
+  # This runs as a subshell, and its `sleep 3` is a process of its own that
+  # the `kill "$sw"` after the run does not reach: with the slot's lock open
+  # it held the slot up to 3 s past the run's end (MEASURED: the next run in
+  # the test suite found the remote slot busy and went local). The run itself
+  # keeps the lock; the watcher does not need it.
+  for fd in "${LOCK_FDS[@]}"; do exec {fd}>&-; done
   while kill -0 "$pid" 2>/dev/null; do
     sleep 3
     st="$(pause_get stop)"
@@ -476,7 +511,75 @@ fi
 # Hosts that refused THIS run (exit 76: its tree is theirs, its port is
 # taken there): not offered it again.
 declare -A PC_NOPE=()
-end=$((SECONDS+WAIT))
+
+# --remote-only: no local slot in the order at all, so no pass can take one.
+if [ "$RONLY" = 1 ]; then
+  o=(); for s in "${ORDER[@]}"; do [[ $s == L* ]] || o+=("$s"); done; ORDER=("${o[@]}")
+  if [ ${#ORDER[@]} = 0 ]; then
+    echo "e2e-slot: --remote-only, but no remote or pc slot is configured (MUXTOPUS_E2E_REMOTE, MUXTOPUS_E2E_PC); not running it locally" >&2
+    warn_log "remote-only run refused: no remote or pc slot configured"; exit 2
+  fi
+fi
+# THE QUEUE (see THE QUEUE IS FAIR above). A ticket is named by when its run
+# started waiting (microseconds, so names sort by age) and holds
+#   pid / that pid's start time / one lock path per slot it can use.
+# The directory is world-writable and sticky like /tmp: two accounts share
+# the lock files, so they share the queue.
+QDIR="$A.queue"; TICKET=""
+now_us() { if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "${EPOCHREALTIME/[.,]/}"; else printf '%s000000' "$(date +%s)"; fi; }
+pid_start() { ps -o lstart= -p "$1" 2>/dev/null; }
+slot_lockpath() { # "L0"/"R1"/"P2" -> its lock file
+  local k="${1#?}"
+  case "$1" in L*) slot_lock "$k" ;; R*) remote_lock "$k" ;; P*) pc_lock "$k" ;; esac
+}
+ticket_alive() { # ticket file -> 0 while the run that wrote it still waits
+  local pid st
+  { read -r pid; read -r st; } < "$1" 2>/dev/null || return 1
+  # ps, not kill -0: kill -0 says EPERM for the other account's waiter.
+  [ -n "$pid" ] && [ -n "$st" ] && [ "$(pid_start "$pid")" = "$st" ]
+}
+ticket_write() { # (re)write ours: keeps its name, so its place in the queue
+  local s pc
+  [ -n "$TICKET" ] || TICKET="$QDIR/$(now_us)-$$"
+  { [ -d "$QDIR" ] || { mkdir -p "$QDIR" && chmod 1777 "$QDIR"; }; } 2>/dev/null
+  { printf '%s
+%s
+' "$$" "$(pid_start $$)"
+    for s in "${ORDER[@]}"; do
+      if [[ $s == P* ]]; then pc="${PCS[${s#?}]%:*}"; [ -n "${PC_NOPE[$pc]:-}" ] && continue; fi
+      slot_lockpath "$s"; echo
+    done; } > "$TICKET" 2>/dev/null     || { echo "e2e-slot: cannot write a queue ticket in $QDIR; waiting without one (a re-booking run may go first)" >&2; TICKET=""; return 0; }
+  trap 'rm -f "${TICKET:-}"' EXIT
+  # Without these a TERM or Ctrl-C while waiting skips the EXIT trap and
+  # leaves the ticket for the next reader to clear; reset before a run.
+  trap 'exit 130' INT HUP; trap 'exit 143' TERM
+}
+ticket_drop() { [ -n "$TICKET" ] && rm -f "$TICKET"; trap - EXIT INT TERM HUP; }
+# Live tickets older than ours (all of them, for a run with none) that can
+# use slot $1 -- or, with no $1, any slot ours can use. Prints the count.
+# Dead ones are cleared on the way.
+queue_ahead() {
+  local f n=0 want="${1:-}" mine
+  [ -d "$QDIR" ] || { echo 0; return; }
+  [ -n "$TICKET" ] && mine="${TICKET##*/}"
+  for f in "$QDIR"/*; do
+    [ -f "$f" ] || continue
+    [ "$f" = "$TICKET" ] && continue
+    if [ -n "$TICKET" ] && ! [[ "${f##*/}" < "$mine" ]]; then continue; fi
+    if ! ticket_alive "$f"; then rm -f "$f" 2>/dev/null; continue; fi
+    if [ -n "$want" ]; then tail -n +3 "$f" | grep -qxF -- "$want" || continue
+    elif [ -n "$TICKET" ]; then tail -n +3 "$f" | grep -qxFf <(tail -n +3 "$TICKET") || continue
+    fi
+    n=$((n + 1))
+  done
+  echo "$n"
+}
+KINDS="remote or pc"
+[ "$P" = 0 ] && KINDS=remote
+[ "$R" = 0 ] && KINDS=pc
+[ "$RONLY" = 1 ] && ticket_write
+SAID_WAIT=0
+end=$((SECONDS+WAIT)); WAIT0=$SECONDS
 # --pc-first: only P slots until this moment (or until a pc host is found down).
 pcuntil=0
 [ "$LOCAL" = 0 ] && [ "$P" -gt 0 ] && [ "$PCFIRST" -gt 0 ] && pcuntil=$((SECONDS + PCFIRST))
@@ -487,8 +590,13 @@ while [ $SECONDS -lt $end ]; do
     case "$s" in P*) ;; *) [ $SECONDS -lt $pcuntil ] && continue ;; esac
     case "$s" in R*|P*)
       if pause_active; then
-        [ "$PAUSE_SAID" = 1 ] || { PAUSE_SAID=1; echo "e2e-slot: $(pause_text); no remote or pc slot, this run waits for a local one" >&2
-          warn_log "$(pause_text): this run takes a local slot or waits"; }
+        if [ "$RONLY" = 1 ]; then
+          [ "$PAUSE_SAID" = 1 ] || { PAUSE_SAID=1; echo "e2e-slot: $(pause_text); this remote-only run waits for it to end" >&2
+            warn_log "$(pause_text): a remote-only run waits"; }
+        else
+          [ "$PAUSE_SAID" = 1 ] || { PAUSE_SAID=1; echo "e2e-slot: $(pause_text); no remote or pc slot, this run waits for a local one" >&2
+            warn_log "$(pause_text): this run takes a local slot or waits"; }
+        fi
         continue
       fi ;;
     esac
@@ -498,13 +606,26 @@ while [ $SECONDS -lt $end ]; do
       P*) pc="${PCS[$k]%:*}"; [ -n "${PC_NOPE[$pc]:-}" ] && continue
           lock="$(pc_lock "$k")"; name="$(slot_name $((N + R + k)))"; hp="" ;;
     esac
+    # An older remote-only waiter can use this slot: it is theirs next.
+    if [[ $s != L* ]] && [ "$(queue_ahead "$lock")" != 0 ]; then continue; fi
     exec {fd}>"$lock"
     # The lock first, then the health check: checking first would let two
     # waiters both see the host up and race for one slot, and is no cheaper.
     if flock -n "$fd" && { [ -z "$hp" ] || remote_ok "$hp"; } && { [ -z "$hp" ] || ! load_busy remote "$hp"; }; then
       if { [ -z "$pc" ] || pc_ok "$pc"; } && { [ -z "$pc" ] || ! load_busy pc "$pc"; }; then
+        ticket_drop
+        [ "$SAID_WAIT" = 1 ] && echo "e2e-slot: slot $name ($([ -n "$pc" ] && echo "pc $pc" || echo "remote $hp")) is this run's, after $((SECONDS - WAIT0))s" >&2
         LOCK_FDS=("$fd"); E2E_SLOT="$name" E2E_SLOT_REMOTE="$hp" E2E_SLOT_PC="$pc" run_logged "$@"; rc=$?; exec {fd}>&-
-        if [ -n "$pc" ] && [ "$rc" = 76 ]; then PC_NOPE[$pc]=1; pcuntil=0; continue; fi
+        if [ -n "$pc" ] && [ "$rc" = 76 ]; then
+          PC_NOPE[$pc]=1; pcuntil=0
+          if [ "$RONLY" = 1 ]; then
+            # Back in the queue at its old place, without that host's slots.
+            ticket_write
+            [ -z "$TICKET" ] || [ "$(tail -n +3 "$TICKET" | grep -c .)" != 0 ] || {
+              ticket_drop; echo "e2e-slot: every pc host refused this run and no remote slot is configured; not running it locally" >&2; exit 76; }
+          fi
+          continue
+        fi
         exit $rc
       fi
       # A pc slot free and its host not answering: asleep or gone. --pc-first
@@ -513,6 +634,22 @@ while [ $SECONDS -lt $end ]; do
     fi
     exec {fd}>&-
   done
-  sleep 5
+  if [ "$RONLY" = 1 ]; then
+    if [ "$SAID_WAIT" = 0 ]; then
+      SAID_WAIT=1
+      echo "e2e-slot: waiting for a $KINDS slot ($(queue_ahead) ahead; remote-only, never local; up to ${WAIT}s)" >&2
+    fi
+    # Shorter than the 5 s below: the slot is held for this run and sits
+    # idle until its next pass.
+    sleep 2
+  else
+    sleep 5
+  fi
 done
+if [ "$RONLY" = 1 ]; then
+  n="$(queue_ahead)"; ticket_drop
+  echo "e2e-slot: timed out: no $KINDS slot came free in ${WAIT}s ($n still ahead); remote-only, so not run locally" >&2
+  warn_log "remote-only run timed out after ${WAIT}s waiting for a $KINDS slot"
+  exit 75
+fi
 echo "e2e-slot: timed out waiting for a slot" >&2; exit 75
