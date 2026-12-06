@@ -279,6 +279,13 @@ REPORT_E2E_MIN="${WATCHDOG_REPORT_E2E_MIN:-300}"
 # windows they would have opened under: the guard releases them by itself,
 # but only once somebody frees memory. 0 turns this report off.
 REPORT_MEM_MIN="${WATCHDOG_REPORT_MEM_MIN:-30}"
+# A lane idle at its prompt for longer than this with a tool shell still
+# running (state `background`: "1 shell still running") is told to its parent,
+# and so is an e2e-slot WAIT of that length: a lane can hold neither in a
+# queue for hours unseen (MEASURED 2026-12-06: 77-cut-b waited 5 h 20 min for
+# a slot behind exactly such a footer). 0 turns each of the two off.
+REPORT_BG_MIN="${WATCHDOG_REPORT_BG_MIN:-60}"
+REPORT_E2EWAIT_MIN="${WATCHDOG_REPORT_E2EWAIT_MIN:-60}"
 # A SYSTEMD UNIT THAT KEEPS FAILING (units_pass): hosts.conf `watch_units`
 # names them, per host and for [local]; this many failed runs IN A ROW is
 # reported. MEASURED 2026-12-02: a lane host's 15-minute poll failed 196 runs
@@ -2946,7 +2953,9 @@ window_tags() {
       waiting=1
       for kid in ${PROC_KIDS[$p]-}; do
         kcmd="$(proc_cmd "$kid")"
-        [ "$kcmd" = "sleep 5" ] || waiting=0
+        # `flock` is the blocked --exclusive wait, or a probe for a free slot
+        # caught mid-poll: neither is a run.
+        case "$kcmd" in "sleep 5"|flock*) ;; *) waiting=0 ;; esac
       done
       [ -z "${PROC_KIDS[$p]-}" ] && waiting=1
       if [ "$waiting" = 1 ]; then have[e2e-wait]=1; W_E2E_WAIT="$(proc_age "$p")"
@@ -5916,7 +5925,7 @@ report_parent_of() {
 }
 
 report_collect() {
-  local now="$1" pane name st idle tags slug lane d grace pid held owner cmd f v why p
+  local now="$1" pane name st idle tags slug lane d grace pid held owner cmd f v why p tg
   REPORT_ROWS=""
   [ "$REPORT" = off ] && return 0
   report_load
@@ -5949,6 +5958,16 @@ report_collect() {
           report_add limit "limit:$name:$pane" "$name" "$pane" "$(report_parent_of "$name")" "$grace" \
             "was sent the continue message after its limit reset and is still at the limit banner"
         fi ;;
+      background)
+        # Not a stall (something runs), but not unlimited either: an hour at
+        # the prompt behind a shell is a shell that is probably not ending.
+        if [ "${REPORT_BG_MIN:-0}" -gt 0 ] 2>/dev/null && [ "$idle" -ge $(( REPORT_BG_MIN * 60 )) ]; then
+          d="idle $(dur_hm "$idle") at its prompt with a background shell still running"
+          [[ ",$tags," == *",e2e-wait,"* ]] && d+=" (it is an e2e-slot wait)"
+          [[ ",$tags," == *",e2e,"* ]] && d+=" (an e2e run)"
+          tg="${tags//,/ }"; [ "$tags" != - ] && [ -n "$tags" ] && d+="; tags: $tg"
+          report_add bgidle "bgidle:$name:$pane" "$name" "$pane" "$(report_parent_of "$name")" 0 "$d"
+        fi ;;
       done)
         d="finished (its handover is in done/), window still open"
         case "$CLOSE_FINISHED" in
@@ -5957,6 +5976,16 @@ report_collect() {
         esac
         report_add finished "finished:$name:$pane" "$name" "$pane" "$(report_parent_of "$name")" 0 "$d" ;;
     esac
+    # AN e2e-slot WAIT (the lane's own, whatever its state): from the process
+    # walk this pass (TAG_WAIT, seconds), so only this host's lanes.
+    if [ "${REPORT_E2EWAIT_MIN:-0}" -gt 0 ] 2>/dev/null && [[ ",$tags," == *",e2e-wait,"* ]]; then
+      held="${TAG_WAIT[${RP_SID[$pane]-}]-0}"
+      case "$held" in ''|*[!0-9]*) held=0 ;; esac
+      if [ "$held" -ge $(( REPORT_E2EWAIT_MIN * 60 )) ]; then
+        report_add e2ewait "e2ewait:$name:$pane" "$name" "$pane" "$(report_parent_of "$name")" 0 \
+          "waiting $(dur_hm "$held") for an e2e slot; whatever holds them is not finishing"
+      fi
+    fi
   done
   # The slots. PROC_* is this pass's process walk (proc_scan).
   if [ "${REPORT_E2E_MIN:-0}" -gt 0 ] 2>/dev/null; then
@@ -6377,7 +6406,7 @@ report_close() {
 # (MUXTOPUS_NOTIFY_DONE, _WAITING, _STRANDED), and a second message for the
 # same news is noise -- on this box, four lanes stranded for weeks would have
 # been one message an hour, forever.
-report_phone_kind() { case "$1" in stalled|limit|e2e|memory|lost-again|unit|checkpoint) return 0 ;; esac; return 1; }
+report_phone_kind() { case "$1" in stalled|limit|e2e|e2ewait|bgidle|memory|lost-again|unit|checkpoint) return 0 ;; esac; return 1; }
 
 # Once a pass, after the states and the schedules are judged.
 report_pass() {

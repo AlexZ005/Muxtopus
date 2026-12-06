@@ -75,6 +75,17 @@ check "start again, same folder: already running, exit 0" grep -q "already runni
 "$LD" start "$SB/other" "$P" -- $(srv "$P") >/dev/null 2>&1; rc=$?
 check "the same port for another folder: refused, exit 3" [ "$rc" = 3 ]
 
+echo "== a port held by something lane-dev did not start: refused, says whose"
+"$LD" stop "$P" >/dev/null
+( cd "$SB/other" && exec python3 -m http.server "$P" --bind 127.0.0.1 >/dev/null 2>&1 ) & FPID=$!
+for _ in $(seq 1 30); do up "$P" && break; sleep 0.2; done
+out="$("$LD" start "$SB/app" "$P" --idle 0 -- $(srv "$P") 2>&1)"; rc=$?
+check "exit 3" [ "$rc" = 3 ]
+check "the line says the server on it is not this folder's" grep -q "NOT this folder's" <<<"$out"
+check "no record was made" [ ! -e "$ST/$P/pgid" ]
+kill "$FPID" 2>/dev/null; wait "$FPID" 2>/dev/null
+"$LD" start "$SB/app" "$P" --idle 0 -- $(srv "$P") >/dev/null
+
 echo "== stop, by folder: the whole group, and the record"
 out="$("$LD" stop "$SB/app")"
 check "it says so" grep -q "stopped $SB/app on port $P" <<<"$out"
@@ -149,9 +160,15 @@ check "the slot is free again" flock -n "$E2E_SLOT_LOCK" true
 "$LD" start "$SB/app" "$P" --idle 0 -- $(srv "$P") >/dev/null
 "$ES" --dev "$SB/app" "$P" -- true 2>/dev/null
 check "a server that was already running is left running" up "$P"
+mkdir -p "$SB/other"; rm -f "$SB/ran"
+"$ES" --dev "$SB/other" "$P" -- touch "$SB/ran" 2>"$SB/other.err"; rc=$?
+check "--dev on a port another folder's server holds: the run fails" [ "$rc" = 1 ]
+check "..the suite never ran" [ ! -e "$SB/ran" ]
+check "..and the line names the folder that is not served" grep -q "is not $SB/other's" "$SB/other.err"
+check "..the other folder's server is left running" up "$P"
 "$LD" stop "$P" >/dev/null
 "$ES" --exclusive --dev "$SB/app" "$P" -- bash -c 'echo $E2E_SLOT' >"$SB/excl.out" 2>/dev/null
-check "--exclusive with --dev: both slots" grep -qx AB "$SB/excl.out"
+check "--exclusive with --dev: both slots" grep -qE "^AB[A-Z]*$" "$SB/excl.out"
 LANE_DEV_CMD='exit 3' "$ES" --dev "$SB" "$P" -- touch "$SB/ran" 2>/dev/null; rc=$?
 check "a server that cannot start fails the run" [ "$rc" = 1 ]
 check "..and the command never ran" [ ! -e "$SB/ran" ]

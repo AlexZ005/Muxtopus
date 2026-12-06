@@ -398,6 +398,11 @@ run() {
   if [ -n "$DEV_DIR" ]; then
     [ -n "$LANE_DEV" ] || { echo "e2e-slot: --dev needs lane-dev, and none was found" >&2; return 2; }
     if lane_dev status "$DEV_PORT" --quiet; then
+      # A server on that port is only ours to reuse when it serves THIS folder:
+      # `start` answers that (same folder: "already running", exit 0; another
+      # folder's: refused, exit 3), `status <port>` alone would not.
+      lane_dev start "$DEV_DIR" "$DEV_PORT" >&2 \
+        || { echo "e2e-slot: the dev server on $DEV_PORT is not $DEV_DIR's; the suite did not run" >&2; return 1; }
       echo "e2e-slot: the dev server on $DEV_PORT was already running; leaving it as it is" >&2
     else
       lane_dev start "$DEV_DIR" "$DEV_PORT" >&2 || return 1
