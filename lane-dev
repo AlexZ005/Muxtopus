@@ -216,8 +216,18 @@ watch() {
   exit 0
 }
 
+# The folder a foreign listener on PORT runs in (its working directory), when
+# lsof can say; empty otherwise. Only ever shown to the person, never acted on.
+holder_dir() {
+  local pid
+  command -v lsof >/dev/null 2>&1 || return 0
+  pid="$(lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -1)"
+  num "$pid" || return 0
+  lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1
+}
+
 cmd_start() {
-  local dir="" port="" idle="$IDLE_MIN" pid i d
+  local dir="" port="" idle="$IDLE_MIN" pid i d h
   local -a run=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -241,7 +251,10 @@ cmd_start() {
     die "port $port is lane-dev's server for $(cat "$d/dir") -- lane-dev stop $port first" 3
   fi
   [ -d "$d" ] && forget "$port"          # a server that died: its record goes
-  listening "$port" && die "port $port is already in use by something lane-dev did not start" 3
+  if listening "$port"; then
+    h="$(holder_dir "$port")"
+    die "port $port is already in use by something lane-dev did not start${h:+ (serving $h)} -- not starting $dir there; the server on it is NOT this folder's. Free the port or use another" 3
+  fi
   if [ ${#run[@]} = 0 ] && [ -n "${LANE_DEV_CMD:-}" ]; then
     run=(bash -c "$LANE_DEV_CMD")
   elif [ ${#run[@]} = 0 ]; then
