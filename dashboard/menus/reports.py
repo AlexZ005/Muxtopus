@@ -65,6 +65,12 @@ REPORT_KEYS: dict[str, dict] = {
     "WATCHDOG_REPORT_MEM_MIN": {
         "label": "Report entries memory-held over (minutes)", "kind": "text", "check": _minutes,
         "default": "30", "hint": "told to the windows they would open under; 0 off"},
+    "WATCHDOG_REPORT_BG_MIN": {
+        "label": "Report an idle lane behind a background shell (minutes)", "kind": "text", "check": _minutes,
+        "default": "60", "hint": "idle at its prompt, a shell still running; 0 off"},
+    "WATCHDOG_REPORT_E2EWAIT_MIN": {
+        "label": "Report an e2e-slot wait over (minutes)", "kind": "text", "check": _minutes,
+        "default": "60", "hint": "a lane queued for a slot; 0 off"},
     "WATCHDOG_REPORT_UNIT_FAILS": {
         "label": "Report a watched unit failed in a row (runs)", "kind": "text", "check": _runs,
         "default": "4", "hint": "hosts.conf watch_units; 0 off"},

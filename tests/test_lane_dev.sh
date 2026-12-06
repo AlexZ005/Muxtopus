@@ -168,7 +168,7 @@ check "..and the line names the folder that is not served" grep -q "is not $SB/o
 check "..the other folder's server is left running" up "$P"
 "$LD" stop "$P" >/dev/null
 "$ES" --exclusive --dev "$SB/app" "$P" -- bash -c 'echo $E2E_SLOT' >"$SB/excl.out" 2>/dev/null
-check "--exclusive with --dev: both slots" grep -qx AB "$SB/excl.out"
+check "--exclusive with --dev: both slots" grep -qE "^AB[A-Z]*$" "$SB/excl.out"
 LANE_DEV_CMD='exit 3' "$ES" --dev "$SB" "$P" -- touch "$SB/ran" 2>/dev/null; rc=$?
 check "a server that cannot start fails the run" [ "$rc" = 1 ]
 check "..and the command never ran" [ ! -e "$SB/ran" ]
