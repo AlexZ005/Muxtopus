@@ -75,6 +75,7 @@ The events above are news; these are the ways every lane can stop without a word
 | **stalled** | the scheduler cannot judge an entry at all (`stalled` in `sched-why.tsv`) | `MUXTOPUS_NOTIFY_STALLED` | **on** |
 | **stranded** | a lane is idle with an open handover and nothing will ever resume it | `MUXTOPUS_NOTIFY_STRANDED` | **on** |
 | **slot or server stuck** | a lane has waited over 30 minutes for an e2e slot (tag `e2e-wait`), or a `done` / `handed off` lane still has a dev server running (tag `serve:<port>`) | `MUXTOPUS_NOTIFY_TAGS` | off |
+| **disk low** | free space on the host's disk (`WATCHDOG_DISK_PATH`, default `/`) is under `WATCHDOG_DISK_MIN_GB` (default 150 GB) | `MUXTOPUS_NOTIFY_DISK` | off |
 
 **Lane reports.** A lane's problems are told first to the window that spawned it ([reports to the parent](watchdog.md#reports-to-the-parent)); the phone gets them, in one message per pass titled `N lane problem(s)`, only when there is no such window or it cannot be typed into. That is `stalled`, `limit` (a reset that did not resume), `e2e` (a slot held past `WATCHDOG_REPORT_E2E_MIN`) and `memory` (entries held past `WATCHDOG_REPORT_MEM_MIN`); finished, waiting and stranded lanes already have the alerts above. `WATCHDOG_REPORT=notify-only` sends them all here; `off` sends none. They are deduped and repeated on the reports' own clock (`WATCHDOG_REPORT_REPEAT_MIN`), and `/mute` drops them like any push.
 

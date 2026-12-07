@@ -100,6 +100,9 @@ The same keys mean the same thing in all of them; the per-account files only nar
 | `MUXTOPUS_NOTIFY_STALLED` | `on` | alert when an entry cannot be judged at all |
 | `MUXTOPUS_NOTIFY_STRANDED` | `on` | alert when a lane is stranded |
 | `MUXTOPUS_NOTIFY_TAGS` | `off` | alert when a lane has waited over 30 minutes for an e2e slot, or a finished lane still has a dev server running |
+| `MUXTOPUS_NOTIFY_DISK` | `off` | alert when the free space on this host's disk (`WATCHDOG_DISK_PATH`, default `/`) is under `WATCHDOG_DISK_MIN_GB` (default `150`); told once, cleared once |
+| `WATCHDOG_DISK_MIN_GB` | `150` | GB of free space under which `MUXTOPUS_NOTIFY_DISK` alerts |
+| `WATCHDOG_DISK_PATH` | `/` | the path whose disk that alert measures |
 | `DASHBOARD_MENU_LAYOUT` | `modal` | how a context menu is drawn: `table` (under the panel the cursor is in), `modal` (centred), `bottom` (the footer, scrolling) |
 | `DASHBOARD_NEW_PERMISSION_MODE` | `ask` | the mode preselected when `c` creates a window; `ask` preselects nothing |
 | `DASHBOARD_PERMANENT_MODE_SCOPE` | `project` | which `settings.json` *make it the default* writes: `project` (`<cwd>/.claude/`) or `account` (`~/.claude/`) |

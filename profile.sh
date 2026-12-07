@@ -217,6 +217,9 @@ DASHBOARD_HINTS_MENU_LINE=on
 DASHBOARD_HINTS_FOOTER_KEYS=on
 DASHBOARD_HINTS_TABLE_NOTES=on
 MUXTOPUS_NOTIFY_TAGS=off
+MUXTOPUS_NOTIFY_DISK=off
+WATCHDOG_DISK_MIN_GB=150
+WATCHDOG_DISK_PATH=/
 "
 # A HAND-EDITED DEFAULT MUST NOT TAKE EVERYTHING DOWN. The list above is read
 # by word-splitting, and an owner who changes a default here and explains it
@@ -590,6 +593,10 @@ mux_key_help() {
     MUXTOPUS_NOTIFY_TAGS)   echo "on: tell the phone about two tag combinations worth acting on: a"
                             echo "lane waiting over 30 min for an e2e slot, and a done or handed-off"
                             echo "lane with a dev server still running. Off by default." ;;
+    MUXTOPUS_NOTIFY_DISK)   echo "on: tell the phone when this host's free disk is under"
+                            echo "WATCHDOG_DISK_MIN_GB, and when it is back over. Off by default." ;;
+    WATCHDOG_DISK_MIN_GB)   echo "GB of free disk under which MUXTOPUS_NOTIFY_DISK alerts." ;;
+    WATCHDOG_DISK_PATH)     echo "The path whose disk the disk alert measures." ;;
     DASHBOARD_NEW_RC)       echo "on: the launcher sends /rc to every new scheduled window once it"
                             echo "is ready, unless its entry says rc: off. An entry's rc: on|off"
                             echo "always wins; this is the default for entries that do not say." ;;

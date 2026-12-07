@@ -3094,6 +3094,26 @@ tag_alerts() {
   done < <(awk -F'\t' '{print $1 "\t" $2 "\t" $6 "\t" $21}' "$STATUS" 2>/dev/null)
 }
 
+# FREE DISK (MUXTOPUS_NOTIFY_DISK, off by default). The machine this daemon
+# runs on is told once when the free space on WATCHDOG_DISK_PATH (default /)
+# drops under WATCHDOG_DISK_MIN_GB (default 150) and "cleared" once it is back
+# over it. Every host runs its own watchdog, so each one watches its own disk;
+# the host's name (from hosts.conf, else hostname -s) is in the title.
+# df -Pk reads the same on GNU and BSD.
+disk_alert() {
+  local path="${WATCHDOG_DISK_PATH:-/}" min="${WATCHDOG_DISK_MIN_GB:-150}" kb gb h
+  [ "$NOTIFY_READY" = 1 ] || return 0
+  NOTIFY_FAM[disk]=1
+  kb="$(df -Pk "$path" 2>/dev/null | awk 'NR==2{print $4}')"
+  [[ "$kb" =~ ^[0-9]+$ ]] || return 0
+  gb=$(( kb / 1048576 ))
+  # Not alive this pass = the family's "cleared" message goes out by itself.
+  [ "$gb" -lt "$min" ] 2>/dev/null || return 0
+  h="${MUXTOPUS_HOST_NAME:-$(hostname -s 2>/dev/null)}"
+  notify_alert "disk:low" disklow "${MUXTOPUS_NOTIFY_DISK:-off}" "disk low on ${h:-this host}" \
+    "$gb GB free on $path, under the $min GB the lanes need; clear caches, old worktrees and build output"
+}
+
 # Rewrite the status (and stamp launched:) in place. Only the header is
 # touched; sed stops caring after the fact because both lines sit before ---.
 sched_mark() {
@@ -7695,6 +7715,7 @@ pass() {
   check_schedules
   NOTIFY_FAM[waiting]=1; NOTIFY_FAM[stranded]=1
   tag_alerts
+  disk_alert
   # The guard's own alert: once when it trips, "cleared" once it recovers.
   NOTIFY_FAM[memory]=1
   if [ "$NOTIFY_READY" = 1 ] && [ "$MEM_STATE" = low ]; then
