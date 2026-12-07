@@ -108,6 +108,7 @@ KEYS = {
     "MUXTOPUS_E2E_REMOTE_GPU": None,
     "MUXTOPUS_E2E_GPU_ALL": None,
     "MUXTOPUS_E2E_PREFER": "remote",
+    "MUXTOPUS_E2E_REMOTE_ONLY": None,
     "MUXTOPUS_E2E_PC": None,
     # Where a scheduled entry without a `host:` runs: here (unset), a host
     # from hosts.conf, or name:held -- there while the memory guard holds.

@@ -82,6 +82,11 @@
 # read the day before held 91 such "local" rows, none of which ran a browser).
 # With no remote or pc slot configured at all it refuses at once (exit 2).
 # It cannot be combined with --local or --exclusive.
+# MUXTOPUS_E2E_REMOTE_ONLY=on says it for EVERY run on this machine (one whose
+# own browser has no GPU), so no wrapper has to remember the flag: --local and
+# --exclusive are then refused (exit 2). E2E_REMOTE_ONLY=0 lifts it for one
+# run, for a command that starts no browser. A run another machine sent to a
+# pc slot here is not held to it: it already has its slot.
 #
 # THE QUEUE IS FAIR. Slots are taken with flock -n on a poll, which is not
 # FIFO: a sibling that finishes a suite and books its next one at once beats
@@ -145,7 +150,10 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+RFLAG=$RONLY
 case "${E2E_REMOTE_ONLY:-}" in 1|on|yes|true) RONLY=1 ;; esac
+# the far side of a pc slot (E2E_SLOT_PC): the caller's variable travels there
+[ -n "${E2E_SLOT_PC:-}" ] && RONLY=$RFLAG
 if [ "$RONLY" = 1 ] && [ "$LOCAL" = 1 ]; then
   echo "e2e-slot: --remote-only cannot be combined with --local or --exclusive" >&2; exit 2
 fi
@@ -216,10 +224,21 @@ stop_watch() {
 # subshell -- read only when the environment does not say, and a broken or
 # missing profile.sh is the old two local slots, never an error.
 # shellcheck disable=SC1091
-{ IFS= read -r CFG_SLOTS; IFS= read -r CFG_REMOTE; IFS= read -r CFG_PREFER; IFS= read -r CFG_PC; IFS= read -r CFG_GPU; IFS= read -r CFG_GPU_ALL; IFS= read -r CFG_LOAD; } < <(
+{ IFS= read -r CFG_SLOTS; IFS= read -r CFG_REMOTE; IFS= read -r CFG_PREFER; IFS= read -r CFG_PC; IFS= read -r CFG_GPU; IFS= read -r CFG_GPU_ALL; IFS= read -r CFG_LOAD; IFS= read -r CFG_RONLY; } < <(
   . "$HERE/profile.sh" >/dev/null 2>&1
-  printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "${MUXTOPUS_E2E_SLOTS:-}" "${MUXTOPUS_E2E_REMOTE:-}" "${MUXTOPUS_E2E_PREFER:-}" "${MUXTOPUS_E2E_PC:-}" \
-    "${MUXTOPUS_E2E_REMOTE_GPU:-}" "${MUXTOPUS_E2E_GPU_ALL:-}" "${MUXTOPUS_E2E_LOAD_MAX:-}" )
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "${MUXTOPUS_E2E_SLOTS:-}" "${MUXTOPUS_E2E_REMOTE:-}" "${MUXTOPUS_E2E_PREFER:-}" "${MUXTOPUS_E2E_PC:-}" \
+    "${MUXTOPUS_E2E_REMOTE_GPU:-}" "${MUXTOPUS_E2E_GPU_ALL:-}" "${MUXTOPUS_E2E_LOAD_MAX:-}" "${MUXTOPUS_E2E_REMOTE_ONLY:-}" )
+# This machine's own rule (see --remote-only above); E2E_REMOTE_ONLY set to
+# anything, and a pc slot's far side, speak for this run instead.
+if [ -z "${E2E_REMOTE_ONLY:-}" ] && [ -z "${E2E_SLOT_PC:-}" ]; then
+  case "$CFG_RONLY" in
+    1|on|yes|true)
+      if [ "$LOCAL" = 1 ]; then
+        echo "e2e-slot: MUXTOPUS_E2E_REMOTE_ONLY is on here, so no --local or --exclusive run (E2E_REMOTE_ONLY=0 for a command with no browser)" >&2; exit 2
+      fi
+      RONLY=1 ;;
+  esac
+fi
 N="${E2E_SLOTS:-$CFG_SLOTS}"
 case "$N" in ''|*[!0-9]*|0) N=2 ;; esac
 [ "$N" -gt 26 ] && N=26
