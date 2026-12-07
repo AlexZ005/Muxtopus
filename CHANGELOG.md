@@ -4,6 +4,137 @@ What a user of muxtopus would notice, one entry per release, newest first.
 Each entry is assembled from the `changes/*.md` fragments the lanes wrote;
 how that is done is [docs/releasing.md](docs/releasing.md).
 
+## v5.17.0 — 2026-12-07
+
+A minor release: new settings and commands, nothing renamed or removed. New: `MUXTOPUS_E2E_REMOTE_ONLY`, `MUXTOPUS_NOTIFY_DISK` (with `WATCHDOG_DISK_PATH`, `WATCHDOG_DISK_MIN_GB`), `e2e-pause`, `mux-stuck`, `mux-done retry`, `e2e-slot` load guard and run log, `lane_env`, `watch_units` and `inputs:` in the host and schedule files, and lane-dev on macOS.
+
+### e2e-slot
+#### e2e-slot: a machine can be remote-only
+
+- New setting `MUXTOPUS_E2E_REMOTE_ONLY=on`: every end-to-end run on this machine waits for a remote or pc slot, so a script that forgets `--remote-only` cannot start browsers locally. Off by default.
+- `E2E_REMOTE_ONLY=1` no longer breaks a pc slot (its far side refused to run).
+
+#### e2e-slot: `--remote-only` waits for a remote or pc slot instead of being refused
+
+- `e2e-slot --remote-only` (or `E2E_REMOTE_ONLY=1`) takes a remote or pc slot and never a local one. With all of them busy it now queues, prints one `waiting for a pc slot (n ahead)` line, and runs when its turn comes. Before, it took a local slot, and a lane's own "no local" guard then refused the run (`LOCAL-SLOT-REFUSED`, rc 97).
+- After `--wait` it exits 75 and says no remote or pc slot came free. A pc host that refuses the run (rc 76) is dropped and the run keeps its place in the queue. With no remote or pc slot configured it refuses at once (rc 2).
+- The queue is first come, first served. A sibling that re-books the moment a slot frees no longer takes it from a run already waiting. Runs that allow local are unchanged, except that they take a local slot rather than a remote one that a queued remote-only run is waiting for.
+- A run's remote or pc slot is free as soon as the run ends. Before, it stayed held for up to 3 seconds afterwards.
+
+### notifications
+#### notifications: a free-disk alert for each host
+
+- New `MUXTOPUS_NOTIFY_DISK` (off by default). When on, the watchdog on a host tells the phone once when the free space on `WATCHDOG_DISK_PATH` (default `/`) falls under `WATCHDOG_DISK_MIN_GB` (default 150), and says "cleared" once it is back over. Every host runs its own watchdog, so each one watches its own disk and names itself in the title.
+- The three are ordinary settings: `muxtopus -c` lists them.
+
+### e2e
+#### e2e: a busy GPU PC is not handed another run (load guard)
+
+- `e2e-slot` asks a remote or pc host how busy it is before handing it a run: a pc host's loadavg over its threads (`lib/e2e-pc.sh load`), a remote server's CPU % (`cpu_pct` and `threads` in `pw-remote-server`'s `/json`; Windows has no loadavg). Over `MUXTOPUS_E2E_LOAD_MAX` (default `0.8` of the threads, `off` or `0` = no guard; `E2E_LOAD_MAX` for one run) the host is skipped for a minute: the run takes another slot or waits, and one `WARN` line in the run log says why. A server that does not report its load is never held back.
+
+#### e2e: pause the GPU PC with one flag file (`e2e-pause`)
+
+- New `e2e-pause on [--for 1h|3h|until-resume | --until EPOCH] [--by owner|gaming]`, `off`, `stop`, `status [--json]`. It writes one flag file, `~/.local/state/muxtopus/e2e-4090-pause` (`E2E_PAUSE_FILE` moves it): `until=<epoch, 0 = until resumed>`, `by=`, `stop=`. A tool of your own can write the same three lines.
+- While the flag is in force `e2e-slot` hands out no remote slot and no pc slot; a run waits for a local slot within its `--wait`. Runs already going finish; `e2e-pause stop` (or `stop=` newer than their start) ends them cleanly with TERM.
+- The pause ends by itself at `until`. Every change is a `WARN` line in `e2e-runs.tsv` (`4090 paused by owner until 21:00`, `4090 resumed`). `e2e-pause` copies the flag to each `MUXTOPUS_E2E_PC` host so `e2e-slot` there obeys it too (best effort).
+
+#### e2e: a run log, a WSL host alias, and CIDR for the browser server
+
+- `e2e-slot` appends one line per run to `~/.local/state/muxtopus/e2e-runs.tsv`: when, how long, machine, lane (tmux window), slot letter, kind (`local`, `remote`, `pc`), where, GPU choice, exit code, command head. A `WARN` line says a configured remote or pc host did not answer, and that the run went local because of it. The file rotates by size.
+- A remote entry `wsl-host:PORT` is the Windows host of a WSL guest, found from the guest's default gateway at each start, so a restart that changes its address no longer drops a lane off the GPU.
+- `pw-remote-server --allow` takes IPv4 CIDR ranges (`172.16.0.0/12`) next to single addresses.
+
+### e2e-pause
+#### e2e-pause: a lane's pause names the lane; status reads every pc host
+
+- `e2e-pause on` run by a lane now writes `by=<lane slug>` (from `MUXTOPUS_SLUG`, or the tmux window when it has a handover STATUS file) instead of `by=owner`, and prints the `by=` it used. Only a shell that is not a lane writes `owner`. `--by` accepts any slug as well as `owner` and `gaming`.
+- `e2e-pause status` (and `--json`, which gains a `hosts` list) also reads the pause flag on each `MUXTOPUS_E2E_PC` host and names the host, who paused and until when; a host that does not answer is listed as not reachable.
+
+### handover.sh
+#### handover.sh done moves only its own handover
+
+- `handover.sh done <slug>` moves the STATUS (and answered QUESTIONS) of that exact slug and nothing else. The built-in integrate step no longer tells its window to also close its orchestrator's handover: that instruction had moved an open orchestrator handover into done/ while the orchestrator was still running. Delete `templates/integrate.md` and re-run `setup-schedules.py` to pick up the fixed text (an edited template is never overwritten).
+
+### lane-dev
+#### lane-dev runs on macOS
+
+- lane-dev runs on macOS: `start`, `stop`, `status` and the idle watcher work there as on Linux, using `lsof` for the port and perl for the server's own session where there is no `setsid`.
+- A dev server started inside an `e2e-slot` run on macOS no longer keeps that slot locked after the run ends: it now closes the descriptors it inherits there too.
+- On macOS a request that opens and closes between two of the watcher's polls is not seen as use; an open connection, a test run or another `lane-dev start` is.
+
+#### lane-dev, e2e-slot: a port held by another folder's server is refused, not reused
+
+- `e2e-slot --dev <dir> <port>` no longer runs the suite against whatever server already listens on the port: it asks `lane-dev start`, which reuses the server only when it serves that same folder and otherwise fails the run with one line saying the server on the port is not that folder's.
+- `lane-dev start` on a port held by something it did not start now says so plainly, names the folder that server runs in when it can tell, and exits 3.
+- The watchdog reports a lane that sits idle at its prompt for over an hour with a background shell still running, and any `e2e-slot` wait over an hour, instead of treating "1 shell still running" as busy.
+
+### watchdog
+#### watchdog: a lane that checkpointed at its context cap is reported, not nudged
+
+- A lane whose handover says `CHECKPOINT for relaunch` is never typed into, not even "checkpoint and stop": its parent hears `checkpoint <slug>` once (the phone, when it has no parent), so it can be relaunched in a fresh window. Before, the stall nudge woke it and it went on in the oversized context it had stopped to leave.
+- The lost-notification nudge (`WATCHDOG_DONE_NUDGE`) leaves such a lane alone too; its marker stays for the fresh window.
+- Any other lane is nudged and reported exactly as before.
+
+#### watchdog: extra environment for every lane a host launches
+
+- `hosts.conf` takes `lane_env = NAME=value ...` and `lane_env_optout = <phrase>` per host: `[local]` for this machine's lanes, `[<host>]` for the lanes handed to that host. A brief with the phrase on a line of its own launches without them. Use it to start lanes that do not push with a code host CLI's config folder pointed at an empty one.
+- A missing `*_DIR` / `*_HOME` folder is created empty (700); a `*_CONFIG_DIR` that is not empty is a warning in the log. A restored lane comes back with the environment it was launched with.
+- `claude-watchdog.sh --check <entry>` now shows the entry's host and its lane env, and why (the opt-out phrase found or not).
+- A host whose muxtopus cannot apply `lane_env` is not handed lanes while its section has one: the entry is held with a note to update muxtopus there.
+
+#### watchdog: a lost run is retried as often as you say, with a pause
+
+- `WATCHDOG_LOST_RUN_RETRIES` (default 2) is how many times a lane is asked to requeue one lost `mux-done run`, and `WATCHDOG_LOST_RUN_COOLDOWN` (default 30) the minutes between two asks. The defaults are what the watchdog did before; a run that dies on a cold start or a model download can now get a third ask, and `0` asks nothing and tells the parent at once.
+- Every ask is logged, and `mux-done list` prints the attempts under the lost run: when, which ask of how many, which loss of the label.
+- `mux-done retry <label>` requeues a lost run by hand -- the same command in the same folder, the lost count carried. It refuses a label that is running or was never lost.
+
+#### watchdog: work in progress is committed before a lane is told to checkpoint
+
+- When the budget's hard line tells a lane to checkpoint, the watchdog first commits what is in the lane's worktree as `wip: <slug> checkpoint`, on the lane's own branch; a lane that stopped at its context cap gets the same commit once. A lane that runs out before it can answer has lost nothing.
+- It never pushes, and it never commits on a default branch, a `release/*` branch, a detached HEAD or in the middle of a merge or rebase; a clean tree is left alone.
+- It refuses, and stages nothing, when an untracked file that is not ignored looks like a secret (`.env*`, `certs/`, `*.key`, `*.pem`, `*token*`, `*npmrc*`, `id_*`); the log names the pattern, never the content. An ignored `.env` does not stop it. The log says what it did or why not.
+- `WATCHDOG_WIP_COMMIT=off` turns it off.
+
+#### watchdog: a lane at its context cap is not nudged to continue
+
+- A lane at its context cap is told to checkpoint and stop, never to continue: when its handover carries a `CHECKPOINT` line among its last few lines (a trailing note after it is fine), the stalled-lane nudge and the lost-notification nudge send "checkpoint and stop" instead of "continue your brief".
+- The same holds when the `CHECKPOINT` line is in the first few lines of the handover (title or a bare top line); the word deep inside ordinary log text still does not count.
+- Only the exact phrase `CHECKPOINT for relaunch` (case-sensitive) marks a lane at its cap; a note such as "no checkpoint yet" or the word in ordinary prose no longer does.
+
+#### watchdog: a systemd unit that keeps failing is reported
+
+- `watch_units` in `hosts.conf` (per host, and `[local]` for this machine) names systemd user units to watch; when one has failed `WATCHDOG_REPORT_UNIT_FAILS` (4) runs in a row, the watchdog reports a `unit` line with the host, how long, the last success and the run's last error -- to the window in `WATCHDOG_REPORT_UNIT_PARENT`, or the phone.
+- `--health` lists it too, and the line says when a run is under way, so a unit that was just fixed does not read as still broken.
+
+### schedules
+#### schedules: a brief declares the files it needs, and the orchestrator has an address
+
+- A schedule entry may list `inputs:` -- paths relative to `~/.code`. Right before the launch they are tested on the machine that will run the lane (a `host:` entry's host is asked before the hand-over); if one is missing the lane is not started. The entry reads `blocked: inputs missing: ...` in the dashboard, the orchestrator is told once, and it launches on the first pass that finds them all.
+- `claude-watchdog.sh --sync-inputs <entry>` copies a `host:` entry's inputs to its host when you ask. Nothing is copied on its own.
+- A security or private tree (`sec-*`, `.private-sec*`, a security lane's handover) is never an input: `mux-lint schedule` fails on it, the entry is stalled, and `--sync-inputs` refuses it -- by name, inside a listed folder and through a link.
+- `mux-send orchestrator <text>` types into this machine's orchestrator window, set once per machine with `MUXTOPUS_ORCHESTRATOR` (`claude:2`, or `<host>/claude:2` for an orchestrator on another machine). A lane handed to another machine no longer reaches whichever window happens to be number 2 there. The lane template tells every lane to use it.
+
+#### schedules
+#### schedules: three fixes to holds and `after:` chains
+
+- A usage reading older than `WATCHDOG_USAGE_STALE` is blind for the week too: a host whose usage probe kept failing no longer holds every launch on a six-day-old week=100%. A host on the same account can set `usage = controller` in its `hosts.conf` section; the controller then pushes its reading with the status sync, and the host uses it whenever it is fresher than its own.
+- `after:` follows the lane the schedule launched (or its handover), not any window with the same name. An unrelated open window named like the dependency no longer holds a chain, and `--check` warns when a pending entry's slug is an open window's name.
+- A lane handed to another host is not counted as finished until its handover is done, and the hand-off copy keeps `after:`, so the host that launches checks the chain again right before it does. A hold that lifts no longer starts a whole chain at once.
+
+### dashboard
+#### dashboard: a pending entry says what it is waiting for and how long one like it takes
+
+- In the schedules view a pending entry held by `after:` reads `waiting for: <lane>` on its own row (two lanes named, more counted), not only in the line for the entry under the cursor.
+- An entry that has not finished reads `usually ~40 min` when at least three finished entries with the same template and model exist: the median of their run times. Fewer than three, or an entry with neither a template nor a model, shows no figure.
+
+### lanes
+#### lanes no longer stall unseen
+
+- A window sitting at a question menu now reads `asking` after 15 minutes instead of `idle`. The orchestrator (or the lane's parent window) is told once, with the question's first line, and the phone once after an hour. Nothing is typed into a menu: `mux-send` refuses it.
+- A lane that stopped at its context cap with a `resume here (rN)` line in its handover is relaunched: a `-rN` schedule entry is written and the old window closed. `relaunch: off` in an entry opts out, `WATCHDOG_RELAUNCH=off` turns it off, and after 8 times it asks you instead.
+- An entry whose host takes no lanes is now refused as you write it, naming the hosts that do. `lanes = 0` under `[local]` in `hosts.conf` says this machine takes none.
+- New command `mux-stuck`: one table of blocked, held, asking and stalled lanes, with the reason. Run `install.sh` once to link it.
+
 ## v5.16.0 — 2026-11-29
 
 A minor release: accounts without a 5-hour limit. New: the `session_limit` and `other_limits` keys in `usage.tsv`, `session_limit` in the budget verdict, `claude-usage.sh --session-limit`, two keys in `--json`. Nothing renamed, nothing removed; an account that still has the 5-hour limit sees exactly what it saw before.
