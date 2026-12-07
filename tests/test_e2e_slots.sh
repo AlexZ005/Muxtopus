@@ -23,7 +23,7 @@ export HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" MUXTOPUS_CONFIG="$T/home
 unset E2E_SLOTS E2E_REMOTE E2E_PREFER E2E_REMOTE_GPU E2E_GPU_ALL PW_GPU_ALL PW_REMOTE_GPU MUXTOPUS_E2E_GPU_ALL MUXTOPUS_E2E_SLOTS MUXTOPUS_E2E_REMOTE MUXTOPUS_E2E_PREFER MUXTOPUS_E2E_REMOTE_GPU NODE_OPTIONS MUXTOPUS_HOME MUXTOPUS_DIR CLAUDE_CONFIG_DIR
 # Run from a lane's pane, e2e-pause names the window ("paused by <lane>"),
 # not "owner", and the pause cases failed there while passing in CI.
-unset TMUX TMUX_PANE MUXTOPUS_SLUG E2E_LANE E2E_REMOTE_ONLY
+unset TMUX TMUX_PANE MUXTOPUS_SLUG E2E_LANE E2E_REMOTE_ONLY E2E_SLOT_PC MUXTOPUS_E2E_REMOTE_ONLY
 mkdir -p "$HOME/.config/muxtopus"; : > "$MUXTOPUS_CONFIG"
 export E2E_SLOT_LOCK="$T/lock"
 FAILS=0; PASSES=0
@@ -223,6 +223,21 @@ check "..with a clear reason" grep -q "no remote slot came free in 2s (0 still a
 check "..and a WARN row in the run log" grep -q "WARN.*remote-only run timed out" "$RL"
 check "a run that allows local is unchanged: A at once" bash -c '[ "$("$1" -- bash -c "echo \$E2E_SLOT" 2>/dev/null)" = A ]' _ "$ES"
 wait "$HP"
+
+echo "== MUXTOPUS_E2E_REMOTE_ONLY: the machine's own rule, no flag needed"
+cp "$MUXTOPUS_CONFIG" "$T/config.keep"
+printf 'MUXTOPUS_E2E_REMOTE_ONLY=on\n' >> "$MUXTOPUS_CONFIG"
+kind='echo "$E2E_SLOT|${E2E_SLOT_REMOTE:+remote}"'
+check "a plain run takes the remote slot even with local preferred" bash -c '[ "$(E2E_PREFER=local "$1" -- bash -c "$2" 2>/dev/null)" = "C|remote" ]' _ "$ES" "$kind"
+E2E_REMOTE= "$ES" -- true 2>/dev/null; rc=$?
+check "no remote or pc slot: rc 2, not run locally" [ "$rc" = 2 ]
+"$ES" --local -- true 2>"$T/err"; rc=$?
+check "--local is refused: rc 2, naming the setting" bash -c '[ "$1" = 2 ] && grep -q MUXTOPUS_E2E_REMOTE_ONLY "$2"' _ "$rc" "$T/err"
+"$ES" --exclusive -- true 2>/dev/null; rc=$?
+check "..and --exclusive" [ "$rc" = 2 ]
+check "E2E_REMOTE_ONLY=0 lifts it for one run" bash -c '[ "$(E2E_REMOTE_ONLY=0 "$1" --local -- bash -c "$2" 2>/dev/null)" = "A|" ]' _ "$ES" "$kind"
+check "a pc slot's far side is not held to it" bash -c '[ "$(E2E_SLOT_PC=box E2E_REMOTE_ONLY=1 "$1" --local -- bash -c "$2" 2>/dev/null)" = "A|" ]' _ "$ES" "$kind"
+cp "$T/config.keep" "$MUXTOPUS_CONFIG"
 
 echo "== the queue is fair: a re-booking sibling does not take a waiter's slot"
 # Before the queue, a run that booked the moment the slot freed beat a
