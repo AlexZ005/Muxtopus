@@ -210,6 +210,8 @@ KEYS = {
     "MUXTOPUS_NOTIFY_TAGS": "off",
     # Free disk under WATCHDOG_DISK_MIN_GB (default 150) on this host.
     "MUXTOPUS_NOTIFY_DISK": "off",
+    "WATCHDOG_DISK_MIN_GB": "150",
+    "WATCHDOG_DISK_PATH": "/",
 }
 KINDS = ("schedules", "backups", "handovers")
 
