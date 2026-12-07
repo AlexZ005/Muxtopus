@@ -635,6 +635,8 @@ mux_key_help() {
                             echo "arrows) on the extras row, (enter reclaims)/(enter starts),"
                             echo "(f: all) and (f: this one) on the lanes title, (enter: all) on an"
                             echo "empty lanes table. Off: the numbers stay, the coaching goes." ;;
+    MUXTOPUS_E2E_REMOTE_ONLY) echo "on: every e2e-slot run on this machine waits for a remote or pc"
+                            echo "slot, as with --remote-only. E2E_REMOTE_ONLY=0 lifts it for one run." ;;
     *)                      echo "(undocumented)" ;;
   esac
 }
