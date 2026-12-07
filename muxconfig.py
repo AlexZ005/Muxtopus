@@ -208,6 +208,8 @@ KEYS = {
     # Two tag combinations worth a push (docs/notifications.md): an e2e
     # slot waited on over 30 minutes, a finished lane with a server up.
     "MUXTOPUS_NOTIFY_TAGS": "off",
+    # Free disk under WATCHDOG_DISK_MIN_GB (default 150) on this host.
+    "MUXTOPUS_NOTIFY_DISK": "off",
 }
 KINDS = ("schedules", "backups", "handovers")
 

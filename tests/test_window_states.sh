@@ -174,6 +174,19 @@ n="$(told 'server left running')"
 pass
 check "..once" [ "$(told 'server left running')" = "$n" ]
 
+echo "== the disk alert (MUXTOPUS_NOTIFY_DISK)"
+pass
+check "off by default: nothing about disk" [ "$(told 'disk low')" = 0 ]
+setkey WATCHDOG_DISK_MIN_GB 99999999; pass
+check "switch off: still nothing with the disk under the limit" [ "$(told 'disk low')" = 0 ]
+setkey MUXTOPUS_NOTIFY_DISK on; pass
+check "on and under the limit: told, with the free GB" grep -q "GB free on / , under the 99999999 GB" <<<"$(sb_calls sendMessage | jq -r .text | tr -s ' ' | sed 's#on /,#on / ,#')"
+n="$(told 'disk low')"
+pass
+check "..once" [ "$(told 'disk low')" = "$n" ]
+setkey WATCHDOG_DISK_MIN_GB 1; pass
+check "back over the limit: cleared" grep -qi "cleared.*disk low\|disk low.*cleared" <<<"$(sb_calls sendMessage | jq -r .text)"
+
 echo "== --status names the column"
 check "TAGS is in the header" grep -q $'\tSAID\tTAGS$' <<<"$("$W" --status | sed -n 2p)"
 
