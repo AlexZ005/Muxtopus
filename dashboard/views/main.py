@@ -249,13 +249,14 @@ class MainView(View):
         honest answer, else "". Every action below drives THIS machine's tmux
         or this watchdog's files; on a pc row the first would hit whatever
         local session is called "pc", and the second would change nothing the
-        far watchdog reads. So none of them runs: the row says where it is."""
+        far watchdog reads. So none of them runs: the row says where it is.
+        Enter is the exception, see _open_remote."""
         pane = self.panes.get(self.cursor, "")
         if ":%" not in pane:
             return ""
         host = pane.split(":", 1)[0]
         return (f"{self.windows.get(self.cursor, 'this window')} runs on {host}: "
-                f"ssh to it and `tmux attach` there (its watchdog handles it)")
+                f"enter opens it over ssh; this action is its own watchdog's")
 
     def open_selected(self) -> str:
         """Jump the tmux client to the selected session's window.
@@ -269,7 +270,7 @@ class MainView(View):
         if self.cursor.startswith(LANE_PREFIX):
             return self.toggle_lanes()
         if self._elsewhere():
-            return self._elsewhere()
+            return self._open_remote()
         pane = self.panes.get(self.cursor, "")
         if not pane:
             job = self.jobs.get(self.cursor, "")
@@ -284,6 +285,47 @@ class MainView(View):
                 return ""
             # A different tmux session needs the client moved, not the window.
             r = subprocess.run(["tmux", "switch-client", "-t", pane],
+                               capture_output=True, text=True, timeout=5)
+            return "" if r.returncode == 0 else f"could not open: {r.stderr.strip()}"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return f"could not open: {exc}"
+
+    def _open_remote(self) -> str:
+        """Enter on a host:%N row: a local window that ssh-attaches to it.
+
+        The far side gets its own GROUPED session (view-<pane>) on the lane's
+        session, so picking the lane's window there moves nobody else's client
+        and the lane's own session keeps the window it had; the view session is
+        destroyed when this ssh detaches. One local window per far pane: a
+        second Enter goes back to it instead of opening another."""
+        import shlex
+        import muxhosts
+        pane = self.panes.get(self.cursor, "")
+        host, far = pane.split(":", 1)
+        ssh = muxhosts.ssh_argv(host)
+        if not ssh:
+            return f"{host} has no ssh = line in hosts.conf"
+        view = "view-" + far.lstrip("%")
+        # One attaching command, not new-session -d then attach: setting
+        # destroy-unattached on a session nobody is attached to yet destroys it
+        # on the spot (tried on the PC: "can't find session" right after).
+        far_cmd = (f"s=$(tmux display -p -t {far} '#{{session_name}}') && "
+                   f"w=$(tmux display -p -t {far} '#{{window_index}}') && "
+                   f"exec tmux new-session -A -t \"$s\" -s {view} \\; "
+                   f"set destroy-unattached on \\; select-window -t {view}:\"$w\"")
+        # BatchMode stays; -t gives the far tmux a terminal.
+        argv = ssh[:-1] + ["-t", ssh[-1], far_cmd]
+        # Not host:name: tmux reads ":" and "." in a -t target as session and
+        # pane separators, so "=pc:lane" would look for a session called "pc".
+        name = f"{host}-{self.windows.get(self.cursor, far)}"
+        name = "".join("-" if c in ":." else c for c in name)[:40]
+        try:
+            r = subprocess.run(["tmux", "select-window", "-t", "=" + name],
+                               capture_output=True, text=True, timeout=5)
+            if r.returncode == 0:
+                return ""
+            r = subprocess.run(["tmux", "new-window", "-n", name,
+                                " ".join(shlex.quote(a) for a in argv)],
                                capture_output=True, text=True, timeout=5)
             return "" if r.returncode == 0 else f"could not open: {r.stderr.strip()}"
         except (OSError, subprocess.TimeoutExpired) as exc:
