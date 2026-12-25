@@ -1,0 +1,15 @@
+#!/bin/bash
+# served-built <url> [sha]: asks the page that is really SERVED whether it is a built SvelteKit app, and of which commit.
+# Run it as the first step inside the slot: `e2e-slot --dev DIR PORT -- bash -c 'served-built "$APP_URL" SHA || exit 9; node bench.cjs'`.
+# Needed because `e2e-slot --dev` reuses a server already on that port (it only says so in one line), and version.json is no
+# proof: a dev server hands that file out too. Prints one line "SERVED built|dev|nothing ..." for the log. rc 0 = built (and that commit), else 9.
+U="${1:?usage: served-built <url> [sha]}"; U="${U%/}/"; WANT="${2:-}"
+page=""; for _ in $(seq 1 "${SERVED_TRIES:-10}"); do page="$(curl -sk --max-time 60 "$U")"; [ -n "$page" ] && break; sleep 2; done
+sha="$(curl -sk --max-time 20 "${U}version.json" | grep -oE '"sha" *: *"[^"]*"' | grep -oE '[0-9a-f]{7,40}')"
+case "$page" in
+  *@vite/client*) echo "SERVED dev ${sha:-?}: NOT the built app, a dev server answers"; exit 9 ;;
+  *_app/immutable/*) ;;
+  *) echo "SERVED nothing that looks like the app"; exit 9 ;;
+esac
+if [ -n "$WANT" ]; then case "$sha" in "${WANT:0:7}"*) ;; *) echo "SERVED built ${sha:-?}: WRONG commit, wanted $WANT"; exit 9 ;; esac; fi
+echo "SERVED built ${sha:-?}"
