@@ -1432,6 +1432,24 @@ sched_body() {
   awk 'p{print} /^---$/{p=1}' "$1"
 }
 
+# A BRIEF TOO SHORT TO BE ONE: not started. A schedule whose body was lost
+# (an editing step that failed between writing the header and the task, a
+# heredoc that came out empty) used to launch a window with nothing to do but
+# its identity, and that window then guessed its work. With
+# MUXTOPUS_SCHED_MIN_BRIEF set, a work entry whose body has fewer non-blank
+# characters than that waits, with the reason in --check, and starts on the
+# first pass after the task is written. Resume entries are exempt: their
+# prompt is composed by this scheduler. Off (0) by default.
+sched_brief_short() {
+  local f="$1" min="${MUXTOPUS_SCHED_MIN_BRIEF:-0}" n
+  [ "$min" -gt 0 ] 2>/dev/null || return 1
+  [ -n "$(sched_field "$f" resume)" ] && return 1
+  n=$(sched_body "$f" | tr -d '[:space:]' | wc -c)
+  [ "$n" -lt "$min" ] || return 1
+  BRIEF_WHY="its brief is $n characters, under MUXTOPUS_SCHED_MIN_BRIEF=$min: not started until the task is written"
+  return 0
+}
+
 # THE LANE SLUG OF A LIVE WINDOW: its tmux name with any depth markers off.
 #
 # A lane's window is now named for its slug alone (tree_wname), so for a window
@@ -4900,6 +4918,15 @@ check_schedules() {
     # ITS DECLARED INPUTS, on the machine that would run it -- asked of an
     # entry that would otherwise launch now, so a lane waiting for its time
     # costs no ssh call. Missing: not started, and the orchestrator told once.
+    if sched_brief_short "$f"; then
+      sched_note "$f" held "$BRIEF_WHY"
+      if [ ! -f "$STATE_DIR/brief-short.$(basename "$f")" ]; then
+        log "schedule $(basename "$f"): $BRIEF_WHY"
+        : > "$STATE_DIR/brief-short.$(basename "$f")"
+      fi
+      continue
+    fi
+    rm -f "$STATE_DIR/brief-short.$(basename "$f")"
     inputs_check "$f" "$host"; rc=$?
     case "$rc" in
       1) sched_note "$f" blocked "$INPUTS_WHY"; inputs_tell "$f" "$host"; continue ;;
